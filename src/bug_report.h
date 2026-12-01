@@ -1,8 +1,8 @@
 #pragma once
 
 namespace bug_report {
-// Set the project's verified HTTPS relay here for installer and OTA builds.
-static constexpr wchar_t default_endpoint[]=L"";
+// Public submission alias provided by FormSubmit for the project's mailbox.
+static constexpr wchar_t default_endpoint[]=L"https://formsubmit.co/119a7620e2b3886b97b38fbfde22271f";
 // Keep the session header (build and engine) even if the log is unusually long.
 static std::string snapshot(const char* path){
     std::unique_ptr<FILE,decltype(&fclose)> file(fopen(path,"rb"),fclose);
