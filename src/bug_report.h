@@ -1,8 +1,8 @@
 #pragma once
 
 namespace bug_report {
-// Public submission alias provided by FormSubmit for the project's mailbox.
-static constexpr wchar_t default_endpoint[]=L"https://formsubmit.co/119a7620e2b3886b97b38fbfde22271f";
+// Public report endpoint. The destination mailbox is configured on the server.
+static constexpr wchar_t default_endpoint[]=L"https://ff8-reborn-player-reports.faga12.workers.dev/reports";
 // Keep the session header (build and engine) even if the log is unusually long.
 static std::string snapshot(const char* path){
     std::unique_ptr<FILE,decltype(&fclose)> file(fopen(path,"rb"),fclose);
@@ -43,16 +43,48 @@ static bool launch(){
     if(!CreateDirectoryW(dir.c_str(),nullptr)&&GetLastError()!=ERROR_ALREADY_EXISTS)return false;
     if(!GetTempFileNameW(dir.c_str(),L"F8R",0,draft))return false;
     const std::wstring page=dir+L"\\report.html";
+    // Use the same locally bundled typeface as the Windows and Deck installers.
+    static const unsigned char menu_font[]={
+#embed "../installer/FF8Menu.ttf"
+    };
     wchar_t address[512]{};
     GetPrivateProfileStringW(L"Support",L"ReportURL",default_endpoint,address,512,retro_ini_path.c_str());
     char endpoint[2048]{};
     WideCharToMultiByte(CP_UTF8,0,address,-1,endpoint,sizeof(endpoint),nullptr,nullptr);
     std::string html="<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>";
+    // An inline font also works with the opaque origin of a local HTML form.
+    html+="<style>@font-face{font-family:Reborn;src:url(data:font/ttf;base64,";
+    static constexpr char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for(size_t i=0;i<sizeof(menu_font);i+=3){
+        unsigned bits=unsigned(menu_font[i])<<16;
+        if(i+1<sizeof(menu_font))bits|=unsigned(menu_font[i+1])<<8;
+        if(i+2<sizeof(menu_font))bits|=menu_font[i+2];
+        html+=alphabet[bits>>18];html+=alphabet[(bits>>12)&63];
+        html+=i+1<sizeof(menu_font)?alphabet[(bits>>6)&63]:'=';
+        html+=i+2<sizeof(menu_font)?alphabet[bits&63]:'=';
+    }
+    html+=") format('truetype');font-display:swap}</style>";
     const auto field=[&](const char* id,const std::string& value){
         html+="<textarea hidden id=";html+=id;html+=">";html+=escaped(value);html+="</textarea>";
     };
     field("current",snapshot("FF8_geometry.log"));
     field("previous",snapshot("FF8_geometry.previous.log"));
+    DWORD folder_size=GetCurrentDirectoryW(0,nullptr);
+    std::wstring folder(folder_size,L'\0');
+    if(folder_size){
+        DWORD count=GetCurrentDirectoryW(folder_size,folder.data());
+        folder.resize(count<folder_size?count:0);
+    }
+#ifdef GEO_STEAM_DECK
+    if(folder.rfind(L"Z:\\",0)==0||folder.rfind(L"z:\\",0)==0){
+        folder.erase(0,2);
+        std::replace(folder.begin(),folder.end(),L'\\',L'/');
+    }
+#endif
+    int bytes=WideCharToMultiByte(CP_UTF8,0,folder.data(),int(folder.size()),nullptr,0,nullptr,nullptr);
+    std::string folder_utf8(bytes,'\0');
+    if(bytes)WideCharToMultiByte(CP_UTF8,0,folder.data(),int(folder.size()),folder_utf8.data(),bytes,nullptr,nullptr);
+    field("logFolder",folder_utf8);
     field("endpoint",endpoint);
     field("build",std::string(update_version::channel)+" "+update_version::tag);
     field("language",std::to_string(static_cast<int>(menu_locale::language)));
