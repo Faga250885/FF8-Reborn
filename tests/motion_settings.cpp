@@ -57,6 +57,11 @@ int main(){
     key(VK_DOWN);assert(choosing_section&&pending_section==Section::Display);
     key(VK_RETURN);assert(!choosing_section&&selected()==Aspect);
     key(VK_DOWN);key(VK_UP);assert(selected()==Aspect);
+    static int reports=0;
+    report_action=[](){++reports;};
+    row=ReportBug;
+    key(VK_LEFT);key(VK_RIGHT);assert(reports==0);
+    tap(XINPUT_GAMEPAD_A);key(VK_RETURN);assert(reports==2&&!dirty);
     row=InstalledVersion;
     static int updates=0;
     update_status=[](){return update_available;};update_action=[](){++updates;};
