@@ -6,7 +6,7 @@ static bool open=false,dirty=false,failed=false;
 enum class CloseChoice { Save, Discard, KeepEditing };
 static bool confirm_close=false;
 static CloseChoice close_choice=CloseChoice::KeepEditing;
-enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, RowCount };
+enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, RowCount };
 enum class Section { Display, ScreenFilter, MenuSettings };
 static constexpr Section sections[]={Section::Display,Section::ScreenFilter,Section::MenuSettings};
 static Section page=Section::Display;
@@ -28,6 +28,7 @@ enum UpdateState { update_idle, update_checking, update_current, update_availabl
                    update_downloading, update_ready, update_error, update_verifying, update_saving };
 static UpdateState (*update_status)()=nullptr;
 static void (*update_action)()=nullptr;
+static void (*report_action)()=nullptr;
 static void (*update_detail)(wchar_t* text,size_t capacity)=nullptr;
 static void (*update_bytes)(unsigned& received,unsigned& total)=nullptr;
 static bool (*close_for_update)()=nullptr;
@@ -74,7 +75,7 @@ static int preset(const RetroSettings& s) {
     }
     return s.mode==1?profile_count:profile_count+1;
 }
-static constexpr Row display_order[]={Aspect,FPS,Map,Sides,Counter,ModUpdate,InstalledVersion};
+static constexpr Row display_order[]={Aspect,FPS,Map,Sides,Counter,ReportBug,ModUpdate,InstalledVersion};
 static constexpr Row filter_order[]={Profile,Lines,Pixels,Edges,Dither,MotionBlur,Scan,Mask,Glow,TVSimulation,TVScreen,PhosphorStrength,PhosphorSharpness,Restore,SaveCustom};
 static constexpr Row menu_order[]={MenuSize,MenuShortcut,PreviousFilterShortcut,NextFilterShortcut};
 static_assert(std::size(display_order)+std::size(filter_order)+std::size(menu_order)==RowCount,"every available setting must be reachable");
@@ -405,6 +406,10 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
     const bool activate=key==VK_RETURN;
     if(!activate&&key!=VK_LEFT&&key!=VK_RIGHT)return;
     if(row==InstalledVersion||!editable(s,row))return;
+    if(row==ReportBug){
+        if(activate&&report_action)report_action();
+        return;
+    }
     const int step=key==VK_LEFT?-1:1;
     if(row==MenuSize){
         const int size=activate?100:std::clamp(display_settings.menu_scale+step*DisplaySettings::menu_scale_step,
