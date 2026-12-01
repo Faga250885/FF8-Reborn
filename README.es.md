@@ -14,7 +14,13 @@ FF8 Reborn es un mod visual gratuito para **FINAL FANTASY VIII Remastered** de S
 
 Si F8 no abre al jugar en japonés con una versión anterior, ejecuta el instalador actual para actualizar.
 
-**En desarrollo.** Si encuentras un fallo, [abre un reporte en GitHub](https://github.com/Faga250885/FF8-Reborn/issues/new?template=bug.yml) o añade tus observaciones a una incidencia existente. Puedes escribir en español.
+**En desarrollo.** Si encuentras un fallo, abre **Pantalla → Reportar un error** en el menú del mod. Describe dónde ocurrió y, si quieres, adjunta el registro de la sesión. También puedes [abrir una incidencia en GitHub](https://github.com/Faga250885/FF8-Reborn/issues/new?template=bug.yml).
+
+## Video del mod en acción
+
+[![Demostración de FF8 Reborn](docs/images/gameplay-showcase.jpg)](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.34/FF8-Reborn-LinkedIn-English-v2.mp4)
+
+[Descargar el video de muestra (MP4, 1080p, 1:28, en inglés)](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.34/FF8-Reborn-LinkedIn-English-v2.mp4)
 
 ## El menú durante la partida
 
@@ -66,12 +72,6 @@ Estas vistas utilizan el renderizador actual del mod sobre una escena capturada 
 En 66 pares de cuadros de batalla grabados, la comprobación detectó triángulos estirados en 21 pares con la versión anterior y en cero tras el cambio. Se conservó el movimiento interpolado del 99,1 % de los vértices que ya lo tenían. Los paneles de experiencia y objetos se midieron en una batalla real a 2560 × 1440.
 
 En pantalla ancha, las dos pantallas de título aprovechan la altura disponible. En el título negro, las llamas dibujadas para cada lateral se extienden hasta los bordes y se funden junto al emblema original. El fondo del título blanco ocupa todo el ancho y ambos logos conservan sus proporciones. La selección de ranura y la lista de partidas se ajustan como el menú del juego.
-
-## Video del mod en acción
-
-[![Ver FF8 Reborn en el canal de Faga12 en YouTube](https://i.ytimg.com/vi/dBUX5gA7oKM/hqdefault.jpg)](https://www.youtube.com/watch?v=dBUX5gA7oKM)
-
-[Ver la demostración de FF8 Reborn en YouTube](https://www.youtube.com/watch?v=dBUX5gA7oKM).
 
 ## Funciones generales
 
