@@ -9,15 +9,31 @@ main{max-width:880px;margin:auto;text-shadow:1px 2px #101327}
 header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 24px;margin-bottom:10px}header small,#version{font-size:21px;color:#bce8ff}
 h1{font:inherit;font-size:42px;line-height:1;margin:2px 0 4px}#version{white-space:nowrap}
 form{display:grid;grid-template-columns:1.06fr 1fr;gap:10px;align-items:start}.fields,.log{padding:20px;display:grid;gap:14px}
+.fields,.log{align-self:stretch;min-width:0}.fields{align-content:start}.log{display:flex;flex-direction:column}
+#sessionTip{margin-top:auto;padding-top:12px;border-top:1px solid #71799e;color:#d5e4ff;font-size:21px;line-height:1.18}
 label,details{display:grid;gap:5px}label span,#reviewLabel{color:#cbebff}
 input,textarea,select,button{width:100%;font:inherit;color:inherit;text-shadow:inherit}input,textarea,select{padding:7px 9px;border:1px solid #8289ae;border-radius:3px;background:#111737}
+/* Center the visible strokes of the menu font inside single-line controls. */
+input,select{height:2em;line-height:1.4;padding:6px 10px 2px}
+select{appearance:none;padding:8px 32px 2px 10px;background-image:linear-gradient(45deg,transparent 50%,#cbebff 50%),linear-gradient(135deg,#cbebff 50%,transparent 50%);background-size:5px 5px;background-position:calc(100% - 15px) center,calc(100% - 10px) center;background-repeat:no-repeat}
+/* Leave the scroll track clear and draw only the stepped thumb. */
+::-webkit-scrollbar{width:12px;height:12px;background:transparent}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-button{display:none;width:0;height:0}
+::-webkit-scrollbar-thumb{border:2px solid transparent;background:linear-gradient(#96b9e6,#96b9e6) center/4px 100% no-repeat,linear-gradient(#96b9e6,#96b9e6) center/100% calc(100% - 4px) no-repeat;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{filter:brightness(1.2)}
+@supports not selector(::-webkit-scrollbar){:root,textarea{scrollbar-color:#96b9e6 transparent;scrollbar-width:thin}}
+@media(forced-colors:active){select{appearance:auto;background-image:none}::-webkit-scrollbar-thumb{background:ButtonText}}
 textarea{resize:vertical}select{cursor:pointer}p{margin:0}.note{font-size:22px;line-height:1.16}
 .location{display:grid;gap:5px;font-size:20px;color:#bccded}.location code,#preview{color:#eef4ff;font:14px/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
 summary{cursor:pointer}details[open] textarea{margin-top:7px}.actions{grid-column:1/-1;padding:12px;display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 button{width:auto;padding:7px 16px;cursor:pointer}button[type=submit]{background:linear-gradient(#495abc 0 30%,#374bb1 30% 63%,#293c9b 63%);border-color:#dceaff}
 button:disabled{opacity:.62}button:hover,summary:hover{color:#b6f7ff}:focus-visible{outline:2px solid #a4f5ff;outline-offset:2px}
+#logPanel{grid-column:1/-1;display:grid;gap:12px;padding:16px 20px;min-width:0}
+#preview{display:block;min-height:8em;height:clamp(12em,34vh,24em)}
 #download{justify-self:start}#status{font-size:20px}#status:empty{display:none}[hidden]{display:none!important}
 @media(max-width:710px){form{grid-template-columns:1fr}.fields,.log{padding:16px}body{padding:12px}header{padding:12px 16px}h1{font-size:34px}.actions button{flex:1 1 190px}}
+@media(pointer:fine){:root,body,body *{cursor:url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAgCAYAAAAIXrg4AAAA2klEQVR42tWWvxWDIBDGf+Q5BCMwgmNkBEZImdIypWVKy5QZwxEYwS1IdYX3gqhPUa/knnIf3x+ATFnrorUusrJu7FxmanIA3zwA6JoWgGEI5lQIqtTkr88bgHtdj/pd08YlSHZHcP0NqrUfam+kODkvAlFZCGGkLo2oHALtXF3OOab6el0Q7Z9FqcxJOfnb939/JFwcp6Kn96OGnvw6Tha1XC+LRB1bnX35O1n7QbgQRCn9H+4Dk8t5jWju5JIIx72LctzkJi92H8x+2ems0v7RiM7HwdIqxsEPy7ZirQ+pNG4AAAAASUVORK5CYII=") 9 0,auto}}
 </style>
 <main><header class="panel"><div><small>FF8 REBORN</small><h1 id="heading"></h1></div><p id="version"></p></header>
 <form id="report"><div class="fields panel"><label><span id="categoryLabel"></span><select id="category" required></select></label>
@@ -26,6 +42,8 @@ button:disabled{opacity:.62}button:hover,summary:hover{color:#b6f7ff}:focus-visi
 <label><span id="emailLabel"></span><input id="email" type="email" maxlength="254" autocomplete="email"></label>
 </div><div class="log panel"><label><span id="sessionLabel"></span><select id="session"></select></label>
 <p class="note" id="privacy"></p><p class="location" id="location"><span id="pathLabel"></span><code id="pathValue"></code></p>
+<p id="sessionTip"></p>
+</div><div class="panel" id="logPanel">
 <details id="review"><summary id="reviewLabel"></summary><textarea id="preview" rows="8" aria-labelledby="reviewLabel"></textarea></details>
 <button type="button" id="download"></button></div>
 <div class="actions panel"><button type="submit" id="send"></button><button type="button" id="save"></button><output aria-live="polite" id="status"></output></div></form></main>
@@ -59,11 +77,19 @@ const info={
  ja:['このテキストログには、ゲームの描画処理、モデルの形状、フレーム時間、描画設定が記録されます。内容は確認・編集でき、添付を外すこともできます。送信を押したときだけ、フォームの内容と選んだログを送信します。','端末上のファイル','このログをダウンロード']
 }[locale];
 $('privacy').textContent=info[0];$('pathLabel').textContent=info[1];$('download').textContent=info[2];
+$('sessionTip').textContent={
+ en:'If the game crashed and you have since restarted it, choose Previous session to attach the log from the crash.',
+ es:'Si el juego se cerró y ya lo volviste a abrir, elige «Sesión anterior» para adjuntar el registro del fallo.',
+ fr:'Si vous avez relancé le jeu après un plantage, choisissez « Session précédente » pour joindre le journal du plantage.',
+ de:'Hast du das Spiel nach einem Absturz neu gestartet? Wähle „Vorherige Sitzung“, um das Protokoll vom Absturz anzuhängen.',
+ it:'Se hai riavviato il gioco dopo un arresto anomalo, scegli «Sessione precedente» per allegare il registro del problema.',
+ ja:'ゲームが異常終了し、起動し直した場合は、「前回のプレイ」を選ぶと異常終了時のログを添付できます。'
+}[locale];
 function logName(){return $('session').value==='previous'?'FF8_geometry.previous.log':'FF8_geometry.log';}
 function refreshLog(){
  const active=['current','previous'].includes($('session').value);
  $('preview').value=active?$($('session').value).value:'';
- for(const id of ['review','location','download'])$(id).hidden=!active;
+ for(const id of ['logPanel','location'])$(id).hidden=!active;
  const dir=$('logFolder').value;
  $('pathValue').textContent=active?(dir?dir.replace(/[\\/]$/,'')+(dir.startsWith('/')?'/':'\\'):'')+logName():'';
 }
