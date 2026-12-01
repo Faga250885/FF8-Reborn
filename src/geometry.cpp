@@ -124,6 +124,7 @@ void DisplaySettings::load(const wchar_t* path){
 #ifdef GEO_NATIVE_CAPTURE
 #include "update_menu.h"
 #endif
+#include "bug_report.h"
 static HGLRC context;
 static HDC dc;
 static std::atomic<DWORD> thread{0};
@@ -2953,7 +2954,9 @@ static DWORD WINAPI initialize(void* module){
         }
         if(!engine)Sleep(50);
     }
-    FILE*f=fopen("FF8_geometry.log","w");if(f){
+    // Retain the failed session when the player reopens the menu after a crash.
+    MoveFileExW(L"FF8_geometry.log",L"FF8_geometry.previous.log",MOVEFILE_REPLACE_EXISTING);
+    FILE*f=fopen("FF8_geometry.log","a");if(f){
         fputs(deck_renderer?"FF8 Reborn Steam Deck - Original / 30 / 60 FPS, F8 opens live settings\n":
             "FFVIII - indexed geometry, verified native source frames; F8 opens live settings\n",f);
         fclose(f);
@@ -2968,6 +2971,7 @@ static DWORD WINAPI initialize(void* module){
         return 0;
     }
     menu_locale::initialize(engine_layout==&engine_layouts[1]);
+    retro_panel::report_action=bug_report::open;
     SteamLicense license=steam_license();
     for(int retry=0;license==SteamLicense::waiting&&retry<240;++retry){
         Sleep(250);license=steam_license();

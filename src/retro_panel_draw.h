@@ -139,6 +139,7 @@ static void draw_update(Canvas& c,int selected,retro_panel::UpdateState update,U
     row_label(c,ModUpdate,selected,y,display_row,message.action,tag_fits?available.c_str():progress[0]?progress:message.status,
               right,update_actionable(update)?ink:muted,update==update_error?warning:ink);
     static const std::wstring installed(update_version::tag,update_version::tag+sizeof(update_version::tag)-1);
+    row_label(c,ReportBug,selected,row_top(ReportBug,false),display_row,menu_locale::text(L"Report a bug"),nullptr,right);
     row_label(c,InstalledVersion,selected,row_top(InstalledVersion,false),display_row,menu_locale::text(L"Installed version"),installed.c_str(),right);
     if(update==update_downloading||update==update_verifying||update==update_saving||update==update_ready){
         const int top=y+display_row-3;
@@ -261,6 +262,7 @@ static void draw_update_prompt(Canvas& c,int right){
 static std::wstring help(int selected,const RetroSettings& s,retro_panel::UpdateState update,bool failed,const std::wstring& available){
     using namespace retro_panel;
     if(failed)return menu_locale::text(L"Couldn’t save your changes. Try again.");
+    if(selected==ReportBug)return menu_locale::text(L"Open the bug report form.");
     if(selected==ModUpdate){
         wchar_t detail[96]{};
         if(update_detail)update_detail(detail,std::size(detail));
