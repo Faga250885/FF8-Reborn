@@ -1,21 +1,34 @@
 R"FF8REPORT(
 <meta name="referrer" content="no-referrer"><title>FF8 Reborn</title>
 <style>
-:root{color-scheme:dark;font:16px/1.45 system-ui;background:#111921;color:#edf3fa}
-main{max-width:42rem;margin:auto;padding:1rem}h1{margin:.1em 0}
-form{display:grid;gap:.8rem}label,details{display:grid;gap:.25rem}
-input,textarea,select,button{box-sizing:border-box;width:100%;font:inherit;padding:.55rem;border:1px solid #627280;border-radius:.35rem}
-textarea{resize:vertical}button{cursor:pointer;background:#243544;color:white}
-button[type=submit]{background:#105a76}button:disabled{opacity:.6} #preview{font:13px monospace} [hidden]{display:none}
+:root{color-scheme:dark;font:24px/1.12 Reborn,system-ui,sans-serif;color:#fafaff;background:#090d1d}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% 18%,#242e53,transparent 72%);padding:clamp(16px,4vw,58px) 16px}
+main{max-width:880px;margin:auto;text-shadow:1px 2px #101327}
+.panel,button{border:2px solid #b9bfd4;border-radius:6px;box-shadow:inset 1px 1px #eef0fa,inset -2px -2px #353753;
+ background:linear-gradient(180deg,#404787 0 12%,#373e7c 12% 26%,#303672 26% 40%,#262d67 40% 55%,#20255e 55% 70%,#191e52 70% 85%,#121644 85%)}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 24px;margin-bottom:10px}header small,#version{font-size:21px;color:#bce8ff}
+h1{font:inherit;font-size:42px;line-height:1;margin:2px 0 4px}#version{white-space:nowrap}
+form{display:grid;grid-template-columns:1.06fr 1fr;gap:10px;align-items:start}.fields,.log{padding:20px;display:grid;gap:14px}
+label,details{display:grid;gap:5px}label span,#reviewLabel{color:#cbebff}
+input,textarea,select,button{width:100%;font:inherit;color:inherit;text-shadow:inherit}input,textarea,select{padding:7px 9px;border:1px solid #8289ae;border-radius:3px;background:#111737}
+textarea{resize:vertical}select{cursor:pointer}p{margin:0}.note{font-size:22px;line-height:1.16}
+.location{display:grid;gap:5px;font-size:20px;color:#bccded}.location code,#preview{color:#eef4ff;font:14px/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+summary{cursor:pointer}details[open] textarea{margin-top:7px}.actions{grid-column:1/-1;padding:12px;display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+button{width:auto;padding:7px 16px;cursor:pointer}button[type=submit]{background:linear-gradient(#495abc 0 30%,#374bb1 30% 63%,#293c9b 63%);border-color:#dceaff}
+button:disabled{opacity:.62}button:hover,summary:hover{color:#b6f7ff}:focus-visible{outline:2px solid #a4f5ff;outline-offset:2px}
+#download{justify-self:start}#status{font-size:20px}#status:empty{display:none}[hidden]{display:none!important}
+@media(max-width:710px){form{grid-template-columns:1fr}.fields,.log{padding:16px}body{padding:12px}header{padding:12px 16px}h1{font-size:34px}.actions button{flex:1 1 190px}}
 </style>
-<main><small>FF8 Reborn</small><h1 id="heading"></h1><p id="version"></p>
-<form id="report"><label><span id="categoryLabel"></span><select id="category" required></select></label>
+<main><header class="panel"><div><small>FF8 REBORN</small><h1 id="heading"></h1></div><p id="version"></p></header>
+<form id="report"><div class="fields panel"><label><span id="categoryLabel"></span><select id="category" required></select></label>
 <label><span id="descriptionLabel"></span><textarea id="description" rows="4" maxlength="4000" required></textarea></label>
 <label><span id="nameLabel"></span><input id="reporter" maxlength="80" autocomplete="name"></label>
 <label><span id="emailLabel"></span><input id="email" type="email" maxlength="254" autocomplete="email"></label>
-<label><span id="sessionLabel"></span><select id="session"></select></label>
+</div><div class="log panel"><label><span id="sessionLabel"></span><select id="session"></select></label>
+<p class="note" id="privacy"></p><p class="location" id="location"><span id="pathLabel"></span><code id="pathValue"></code></p>
 <details id="review"><summary id="reviewLabel"></summary><textarea id="preview" rows="8" aria-labelledby="reviewLabel"></textarea></details>
-<button type="submit" id="send"></button><button type="button" id="save"></button><output aria-live="polite" id="status"></output></form></main>
+<button type="button" id="download"></button></div>
+<div class="actions panel"><button type="submit" id="send"></button><button type="button" id="save"></button><output aria-live="polite" id="status"></output></div></form></main>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
@@ -37,7 +50,23 @@ $('version').textContent=$('build').value;
 const categories=['graphics','performance','crash','controls','installation','other'];
 t[16].split('|').forEach((v,i)=>$('category').add(new Option(v,categories[i])));
 ['current','previous','none'].forEach((v,i)=>{if(v==='none'||$(v).value)$('session').add(new Option(t[6+i],v));});
-function refreshLog(){const el=$($('session').value);$('preview').value=el?el.value:'';$('review').hidden=!el;}
+const info={
+ en:['This text log describes how the mod draws the game, including geometry, frame timing and graphics settings. You can review, edit or omit it. Only the form and the log you choose are sent when you press Send.','File on your device','Download this log'],
+ es:['Este registro de texto describe cómo el mod dibuja el juego, incluida la geometría, los tiempos de cada fotograma y los ajustes gráficos. Puedes revisarlo, editarlo u omitirlo. Al pulsar Enviar, solo se envían el formulario y el registro que elijas.','Archivo en tu equipo','Descargar este registro'],
+ fr:['Ce journal texte décrit le rendu du jeu, la géométrie, la durée des images et les réglages graphiques. Vous pouvez le consulter, le modifier ou l’omettre. Seuls le formulaire et le journal choisi sont transmis lors de l’envoi.','Fichier sur votre appareil','Télécharger ce journal'],
+ de:['Das Textprotokoll enthält Angaben zu Geometrie, Bildzeiten und Grafikeinstellungen. Du kannst es prüfen, bearbeiten oder weglassen. Erst beim Senden werden das Formular und das gewählte Protokoll übertragen.','Datei auf deinem Gerät','Dieses Protokoll herunterladen'],
+ it:['Il registro di testo descrive la geometria, i tempi dei fotogrammi e le impostazioni grafiche. Puoi leggerlo, modificarlo o escluderlo. Quando premi Invia vengono trasmessi solo il modulo e il registro scelto.','File sul dispositivo','Scarica questo registro'],
+ ja:['このテキストログには、ゲームの描画処理、モデルの形状、フレーム時間、描画設定が記録されます。内容は確認・編集でき、添付を外すこともできます。送信を押したときだけ、フォームの内容と選んだログを送信します。','端末上のファイル','このログをダウンロード']
+}[locale];
+$('privacy').textContent=info[0];$('pathLabel').textContent=info[1];$('download').textContent=info[2];
+function logName(){return $('session').value==='previous'?'FF8_geometry.previous.log':'FF8_geometry.log';}
+function refreshLog(){
+ const active=['current','previous'].includes($('session').value);
+ $('preview').value=active?$($('session').value).value:'';
+ for(const id of ['review','location','download'])$(id).hidden=!active;
+ const dir=$('logFolder').value;
+ $('pathValue').textContent=active?(dir?dir.replace(/[\\/]$/,'')+(dir.startsWith('/')?'/':'\\'):'')+logName():'';
+}
 $('session').onchange=refreshLog;refreshLog();
 $('reviewLabel').textContent=t[9];$('send').textContent=t[10];$('save').textContent=t[11];
 let endpoint;
@@ -45,6 +74,7 @@ try{const url=new URL($('endpoint').value);if(url.protocol==='https:'&&!url.user
 // FormSubmit's native multipart endpoint accepts real file attachments and displays
 // its confirmation (or CAPTCHA) in the browser. Only enable it for an activated ID.
 const providerForm=endpoint&&new URL(endpoint).origin==='https://formsubmit.co';
+const googleForm=endpoint&&/^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/.test(endpoint);
 if(providerForm&&!/^\/[a-f0-9]{32}\/?$/i.test(new URL(endpoint).pathname))endpoint=undefined;
 if(!endpoint){$('send').disabled=true;$('status').textContent=t[12];}
 else if(providerForm){$('status').textContent={
@@ -52,12 +82,18 @@ else if(providerForm){$('status').textContent={
  de:'Versand über FormSubmit.',it:'Invio tramite FormSubmit.',ja:'FormSubmit 経由で送信します。'
 }[locale];}
 function payload(){return {category:$('category').value,description:$('description').value.trim(),name:$('reporter').value.trim(),email:$('email').value.trim(),build:$('build').value,session:$('session').value,log:$('preview').value};}
-function submitToFormSubmit(data){
+function submitToProvider(data){
  document.getElementById('providerPost')?.remove();
  const form=document.createElement('form');form.id='providerPost';
- form.method='post';form.enctype='multipart/form-data';form.action=endpoint;form.hidden=true;
+ form.method='post';form.enctype=googleForm?'application/x-www-form-urlencoded':'multipart/form-data';
+ form.action=endpoint;form.target='_blank';form.rel='noopener';form.hidden=true;
  form.addEventListener('formdata',event=>{
    const fields=event.formData;
+   if(googleForm){
+     for(const [key,value] of Object.entries(data))fields.set(key,value);
+     fields.set('lang',locale);
+     return;
+   }
    fields.set('_url','https://github.com/Faga250885/FF8-Reborn');
    fields.set('_subject','[FF8 Reborn] '+data.category);
    fields.set('version',data.build);fields.set('description',data.description);
@@ -70,12 +106,14 @@ function submitToFormSubmit(data){
  },{once:true});
  document.body.appendChild(form);form.submit();
 }
-$('save').onclick=()=>{const data=payload(),blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),link=document.createElement('a');
- link.href=URL.createObjectURL(blob);link.download='FF8-Reborn-report.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),10000);};
+function downloadFile(contents,type,name){const link=document.createElement('a');
+ link.href=URL.createObjectURL(new Blob([contents],{type}));link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),10000);}
+$('download').onclick=()=>downloadFile($('preview').value,'text/plain;charset=utf-8',logName());
+$('save').onclick=()=>downloadFile(JSON.stringify(payload(),null,2),'application/json','FF8-Reborn-report.json');
 $('report').onsubmit=async event=>{
  event.preventDefault();if(!endpoint||$('send').disabled)return;
  const data=payload();if(!data.description){$('description').focus();return;}
- if(providerForm){submitToFormSubmit(data);return;}
+ if(providerForm||googleForm){submitToProvider(data);return;}
  $('send').disabled=true;$('status').textContent=t[13];
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
  try{const res=await fetch(endpoint,{method:'POST',credentials:'omit',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:controller.signal});
