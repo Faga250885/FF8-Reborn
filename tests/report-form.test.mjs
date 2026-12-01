@@ -37,7 +37,7 @@ test('download matches the reviewed attachment and keeps the device path private
   assert.equal(await f.download().blob.text(),await f.posted().fields.get('attachment').text());
   assert.equal(f.posted().fields.has('logFolder'),false);
   f.field('session').value='none'; f.field('session').onchange();
-  assert.equal(f.field('download').hidden,true);
+  assert.equal(f.field('logPanel').hidden,true);
   assert.equal(f.field('location').hidden,true);
 });
 
