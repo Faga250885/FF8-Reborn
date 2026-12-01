@@ -14,7 +14,13 @@ FF8 Reborn is a free visual mod for **FINAL FANTASY VIII Remastered** on Steam. 
 
 If F8 is unavailable in an older build when playing in Japanese, run the current installer to update.
 
-**In active development.** If you find a bug, [report it on GitHub](https://github.com/Faga250885/FF8-Reborn/issues/new?template=bug.yml) or add a comment to an existing issue. Reports in English or Spanish are welcome.
+**In active development.** Found a bug? Open **Display → Report a bug** in the mod menu. Describe where it happened and optionally include a session log. You can also [open a GitHub issue](https://github.com/Faga250885/FF8-Reborn/issues/new?template=bug.yml).
+
+## Gameplay video
+
+[![FF8 Reborn gameplay showcase](docs/images/gameplay-showcase.jpg)](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.34/FF8-Reborn-LinkedIn-English-v2.mp4)
+
+[Download the gameplay video (MP4, 1080p, 1:28)](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.34/FF8-Reborn-LinkedIn-English-v2.mp4)
 
 ## The in-game menu
 
@@ -66,12 +72,6 @@ These previews use the current mod renderer over a captured game scene. See the 
 In 66 recorded battle frame pairs, the edge check flagged stretched triangles in 21 pairs with the previous renderer and zero after the change. The new renderer kept 99.1% of the vertices that previously received interpolated motion. The experience and item-results panels were measured in a live battle at 2560 × 1440.
 
 In widescreen mode, both title screens fit the available height. On the black title screen, individually painted flames extend to both sides and fade with the original emblem. The white title background fills the width, and both logos keep their proportions. The memory-card selector and save list use the same proportional layout as the in-game menus.
-
-## Gameplay video
-
-[![Watch Faga12 play FF8 Reborn on YouTube](https://i.ytimg.com/vi/dBUX5gA7oKM/hqdefault.jpg)](https://www.youtube.com/watch?v=dBUX5gA7oKM)
-
-[Watch the FF8 Reborn demo on YouTube](https://www.youtube.com/watch?v=dBUX5gA7oKM).
 
 ## Gameplay features
 
