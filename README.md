@@ -248,7 +248,7 @@ To keep your edits, choose **Create a custom copy**, **Save to my custom profile
 
 ## Project
 
-The development build adds **Display → Report a bug**. Describe the issue and attach the current session log, or the previous session after a crash. You can review the attachment and optionally leave your name or reply email. The form can save a local copy while email delivery is being configured. [Report delivery setup](support/README.md)
+The development build adds **Display → Report a bug**. Describe the issue and select the current or previous session log. You can review the attachment and optionally leave a reply address. Sending opens FormSubmit, which may ask for a spam check. You can also save a local copy. Attachment delivery is under test. [Report delivery setup](support/README.md)
 
 Created by **Faga12**. FF8 Reborn is an unofficial fan project. FINAL FANTASY VIII Remastered belongs to its respective rights holders. [Renderer source](src/) · [Installer source](installer/) · [Build and verify the download](docs/BUILD.md) · [Release history and SHA-256 checksums](https://github.com/Faga250885/FF8-Reborn/releases).
 

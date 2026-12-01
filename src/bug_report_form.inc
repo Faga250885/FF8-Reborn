@@ -42,13 +42,40 @@ $('session').onchange=refreshLog;refreshLog();
 $('reviewLabel').textContent=t[9];$('send').textContent=t[10];$('save').textContent=t[11];
 let endpoint;
 try{const url=new URL($('endpoint').value);if(url.protocol==='https:'&&!url.username&&!url.password)endpoint=url.href;}catch{}
+// FormSubmit's native multipart endpoint accepts real file attachments and displays
+// its confirmation (or CAPTCHA) in the browser. Only enable it for an activated ID.
+const providerForm=endpoint&&new URL(endpoint).origin==='https://formsubmit.co';
+if(providerForm&&!/^\/[a-f0-9]{32}\/?$/i.test(new URL(endpoint).pathname))endpoint=undefined;
 if(!endpoint){$('send').disabled=true;$('status').textContent=t[12];}
+else if(providerForm){$('status').textContent={
+ en:'Delivery via FormSubmit.',es:'El envío se realiza a través de FormSubmit.',fr:'Envoi via FormSubmit.',
+ de:'Versand über FormSubmit.',it:'Invio tramite FormSubmit.',ja:'FormSubmit 経由で送信します。'
+}[locale];}
 function payload(){return {category:$('category').value,description:$('description').value.trim(),name:$('reporter').value.trim(),email:$('email').value.trim(),build:$('build').value,session:$('session').value,log:$('preview').value};}
+function submitToFormSubmit(data){
+ document.getElementById('providerPost')?.remove();
+ const form=document.createElement('form');form.id='providerPost';
+ form.method='post';form.enctype='multipart/form-data';form.action=endpoint;form.hidden=true;
+ form.addEventListener('formdata',event=>{
+   const fields=event.formData;
+   fields.set('_url','https://github.com/Faga250885/FF8-Reborn');
+   fields.set('_subject','[FF8 Reborn] '+data.category);
+   fields.set('version',data.build);fields.set('description',data.description);
+   if(data.name)fields.set('name',data.name);
+   if(data.email)fields.set('email',data.email);
+   if(data.session!=='none'&&data.log){
+     const filename=data.session==='previous'?'FF8_geometry.previous.log':'FF8_geometry.log';
+     fields.set('attachment',new File([data.log],filename,{type:'text/plain;charset=utf-8'}));
+   }
+ },{once:true});
+ document.body.appendChild(form);form.submit();
+}
 $('save').onclick=()=>{const data=payload(),blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),link=document.createElement('a');
  link.href=URL.createObjectURL(blob);link.download='FF8-Reborn-report.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),10000);};
 $('report').onsubmit=async event=>{
  event.preventDefault();if(!endpoint||$('send').disabled)return;
  const data=payload();if(!data.description){$('description').focus();return;}
+ if(providerForm){submitToFormSubmit(data);return;}
  $('send').disabled=true;$('status').textContent=t[13];
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
  try{const res=await fetch(endpoint,{method:'POST',credentials:'omit',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:controller.signal});
