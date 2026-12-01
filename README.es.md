@@ -248,6 +248,8 @@ Para conservar los cambios, elige **Create a custom copy**, **Save to my custom 
 
 ## Proyecto
 
+La versión en desarrollo añade **Pantalla → Reportar un error**. Describe el problema y adjunta el registro de la sesión actual o, si el juego se cerró, el de la anterior. Puedes revisar el adjunto y dejar tu nombre o un correo de respuesta. Mientras se configura el envío por correo, el formulario permite guardar una copia local. [Configuración del envío](support/README.md)
+
 Creado por **Faga12**. FF8 Reborn es un proyecto de aficionados independiente. FINAL FANTASY VIII Remastered pertenece a sus respectivos titulares. [Código del renderizador](src/) · [Código del instalador](installer/) · [Compilación y verificación de la descarga](docs/BUILD.md) · [Versiones y sumas SHA-256](https://github.com/Faga250885/FF8-Reborn/releases).
 
 La tipografía del menú utiliza **Reactor7**, de Caveras, bajo [CC BY-NC-SA 3.0](installer/Reactor7-LICENSE.txt).
