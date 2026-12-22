@@ -62,7 +62,7 @@ static constexpr bool deck_renderer=false;
 #define DECLARE(type,name) static type p##name;
 API_LIST(DECLARE)
 #undef DECLARE
-static bool loaded=false,inside=false,enabled=true,can_present=false,accessibility_test=false,diagnostic_trace=false;
+static bool loaded=false,inside=false,enabled=true,can_present=false,accessibility_test=false,diagnostic_trace=false,slow_capture_test=false,capture_cache_off=false;
 #include "retro_settings.h"
 #include "controller_bindings.h"
 struct DisplaySettings {
@@ -193,10 +193,19 @@ static void APIENTRY qa_gl_message(GLenum,GLenum type,GLuint,GLenum,GLsizei len,
     log("QA GL: ");log(s.c_str());log("\n");
 }
 static void initialize_deck_bindings();
+static void initialize_capture_observers();
+static void forget_client_arrays();
+static void forget_fixed_state();
+// The mod's own unit changes, so the followed active unit stays right while
+// the mod draws.
+static PFNGLACTIVETEXTUREPROC real_mod_active_texture=nullptr;
+static void note_mod_active_texture(GLenum unit);
+static void APIENTRY mod_active_texture(GLenum unit){real_mod_active_texture(unit);note_mod_active_texture(unit);}
 static bool initialize_gl() {
 #define LOAD(type,name) p##name=(type)wglGetProcAddress("gl" #name);if((uintptr_t)p##name<=3 || (uintptr_t)p##name==UINTPTR_MAX)return false;
     API_LIST(LOAD)
 #undef LOAD
+    if(!deck_renderer){real_mod_active_texture=pActiveTexture;pActiveTexture=mod_active_texture;}
     QueryPerformanceFrequency(&frequency);context=wglGetCurrentContext();dc=wglGetCurrentDC();thread=GetCurrentThreadId();
     // The first intercepted draw can already target a game-owned FBO.
     // Backbuffer backups must match the window, including its stencil plane.
@@ -205,8 +214,25 @@ static bool initialize_gl() {
     if(draw_target)pBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
     glGetIntegerv(GL_STENCIL_BITS,&stencil_bits);
     if(draw_target)pBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw_target);
-    loaded=true;
+    loaded=true;forget_client_arrays();forget_fixed_state();
     terrain_resource=nullptr;
+    if(!deck_renderer){
+        static bool described=false;
+        if(!described){
+            described=true;
+            const char* version=(const char*)glGetString(GL_VERSION);
+            const char* renderer=(const char*)glGetString(GL_RENDERER);
+            char driver[320];
+            snprintf(driver,sizeof(driver),"OpenGL renderer %.160s | version %.120s\n",
+                renderer?renderer:"unknown",version?version:"unknown");
+            log(driver);
+        }
+        // Observe framebuffer binds and shader links through the engine's own
+        // GLEW entries. Each observer verifies its slot first; when one does
+        // not match, the capture keeps querying the driver on every draw.
+        if(!capture_cache_off)initialize_capture_observers();
+        else log("capture state observers disabled by diagnostic marker\n");
+    }
     if(deck_renderer){
         initialize_deck_bindings();
         int major=0,minor=0;
@@ -233,6 +259,8 @@ static bool initialize_gl() {
 
 #include "deck_world_bindings.h"
 #include "deck_programs.h"
+#include "glew_state.h"
+static void note_mod_active_texture(GLenum unit){glew_state::active=GLint(unit);}
 struct Uniform {
     GLint location;GLenum type;std::array<float,16> f{};std::array<GLint,4> i{};
 };
@@ -268,7 +296,7 @@ static std::vector<Uniform> uniforms(GLuint program,unsigned* inputs=nullptr,boo
     // sampler unit selections) still belong to the individual draw.
     // Reflection describes the linked shader for every primitive type.
     // Fields submit many tile strips and quads through the same program.
-    const bool cache=inputs&&(deck_battle_capture()||(deck_renderer&&display_settings.fps==60))&&deck_programs::available();
+    const bool cache=inputs&&(!deck_renderer||deck_battle_capture()||display_settings.fps==60)&&deck_programs::available();
     if(cache){
         auto entry=deck_programs::layouts.find(program);
         if(entry!=deck_programs::layouts.end()){
@@ -395,6 +423,209 @@ static TextureParameters texture_parameters(){
     glGetTexParameterfv(GL_TEXTURE_2D,GL_TEXTURE_BORDER_COLOR,p.border);glGetTexParameterfv(GL_TEXTURE_2D,GL_TEXTURE_MIN_LOD,&p.min_lod);
     glGetTexParameterfv(GL_TEXTURE_2D,GL_TEXTURE_MAX_LOD,&p.max_lod);glGetTexParameterfv(GL_TEXTURE_2D,GL_TEXTURE_LOD_BIAS,&p.lod_bias);return p;
 }
+// Windows: sampling parameters of a game texture rarely change. Keep the
+// values read once per texture and frame. Any parameter call or attribute
+// restore by the game, and every intermediate presentation, clears them.
+static std::unordered_map<GLuint,TextureParameters> parameter_cache;
+// Diagnostics for FF8_geometry_query_count.enabled.
+static struct ParameterEvents {unsigned engine_pop=0,own_pop_all=0,own_pop_erase=0,misses=0,frame=0,present=0;} parameter_events;
+static bool parameter_cache_enabled=false;
+// Diagnostic marker FF8_geometry_cache_check.enabled: compare every cached
+// answer with a fresh driver query and count differences in the log.
+static bool cache_check=false;
+// Each cache compares one answer in this many with the driver (512: about
+// fifteen checks a second on a busy scene); a mismatch turns it off.
+static constexpr unsigned cache_sample_mask=511;
+static struct CacheCheckStats {unsigned parameters=0,parameter_mismatches=0,targets=0,target_mismatches=0,arrays=0,array_mismatches=0,fixed=0,fixed_mismatches=0,
+    bindings=0,binding_mismatches=0,stencil=0,stencil_mismatches=0;} cache_check_stats;
+static void (APIENTRY *real_tex_parameteri)(GLenum,GLenum,GLint)=glTexParameteri;
+static void (APIENTRY *real_pop_attrib)()=glPopAttrib;
+// The texture bound to each unit, followed through the engine's binds and
+// the mod's own while the active unit is known (GLEW observers and the mod's
+// active-texture wrapper); -1 when unknown. A sample of the values used in
+// a capture is compared with the driver.
+static GLint unit_binding[4]={-1,-1,-1,-1};
+static bool binding_tracking=false,own_texture_state=false;
+static void forget_bindings(){for(auto& b:unit_binding)b=-1;}
+static GLint tracked_active_texture();
+static int known_unit(){
+    if(!binding_tracking||!glew_state::installed)return -1;
+    const int unit=tracked_active_texture()-GL_TEXTURE0;
+    return unit>=0&&unit<4?unit:-1;
+}
+static void bound_texture(GLenum target,GLuint id){
+    if(target!=GL_TEXTURE_2D||!binding_tracking)return;
+    const int unit=glew_state::installed&&glew_state::active>=0?glew_state::active-GL_TEXTURE0:-1;
+    if(unit>=0&&unit<4)unit_binding[unit]=GLint(id);else forget_bindings();
+}
+static GLint active_binding(){
+    const int unit=known_unit();
+    if(unit<0){GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);return id;}
+    if(unit_binding[unit]<0)glGetIntegerv(GL_TEXTURE_BINDING_2D,&unit_binding[unit]);
+    return unit_binding[unit];
+}
+// Sampling parameters survive mod presentations only while every change to
+// them and every bind is followed: the engine's and the mod's.
+static bool parameters_persist(){return parameter_cache_enabled&&binding_tracking&&own_texture_state&&glew_state::installed;}
+// A parameter set on the bound texture updates its cached entry in place.
+static void parameter_changed(GLenum target,GLenum name,const GLint* i,const GLfloat* f){
+    if(target!=GL_TEXTURE_2D||parameter_cache.empty())return;
+    auto found=parameter_cache.find(GLuint(active_binding()));
+    if(found==parameter_cache.end())return;
+    auto& p=found->second;
+    GLint* integer=nullptr;GLfloat* real=nullptr;
+    switch(name){
+    case GL_TEXTURE_MIN_FILTER:integer=&p.min_filter;break;
+    case GL_TEXTURE_MAG_FILTER:integer=&p.mag_filter;break;
+    case GL_TEXTURE_WRAP_S:integer=&p.wrap_s;break;
+    case GL_TEXTURE_WRAP_T:integer=&p.wrap_t;break;
+    case GL_TEXTURE_BASE_LEVEL:integer=&p.base_level;break;
+    case GL_TEXTURE_MAX_LEVEL:integer=&p.max_level;break;
+    case GL_TEXTURE_MIN_LOD:real=&p.min_lod;break;
+    case GL_TEXTURE_MAX_LOD:real=&p.max_lod;break;
+    case GL_TEXTURE_LOD_BIAS:real=&p.lod_bias;break;
+    case GL_TEXTURE_BORDER_COLOR:
+        if(f){memcpy(p.border,f,sizeof(p.border));return;}
+        break;
+    default:break;
+    }
+    if(integer&&i){*integer=*i;return;}
+    if(real&&i){*real=GLfloat(*i);return;}
+    if(real&&f){*real=*f;return;}
+    // Float enums, integer colours and anything else: read it again.
+    parameter_cache.erase(found);
+}
+static void (APIENTRY *real_bind_texture)(GLenum,GLuint)=glBindTexture;
+static void APIENTRY bind_texture_hook(GLenum target,GLuint id){real_bind_texture(target,id);bound_texture(target,id);}
+static void APIENTRY tex_parameteri_hook(GLenum target,GLenum name,GLint value){
+    real_tex_parameteri(target,name,value);parameter_changed(target,name,&value,nullptr);
+}
+static void (APIENTRY *real_tex_parameterf)(GLenum,GLenum,GLfloat)=glTexParameterf;
+static void (APIENTRY *real_tex_parameterfv)(GLenum,GLenum,const GLfloat*)=glTexParameterfv;
+static void (APIENTRY *real_tex_parameteriv)(GLenum,GLenum,const GLint*)=glTexParameteriv;
+static void APIENTRY tex_parameterf_hook(GLenum target,GLenum name,GLfloat value){
+    real_tex_parameterf(target,name,value);parameter_changed(target,name,nullptr,&value);
+}
+static void APIENTRY tex_parameterfv_hook(GLenum target,GLenum name,const GLfloat* value){
+    real_tex_parameterfv(target,name,value);parameter_changed(target,name,nullptr,value);
+}
+static void APIENTRY tex_parameteriv_hook(GLenum target,GLenum name,const GLint* value){
+    real_tex_parameteriv(target,name,value);
+    // An integer border colour is normalized by the driver.
+    if(name==GL_TEXTURE_BORDER_COLOR){if(target==GL_TEXTURE_2D)parameter_changed(target,GL_TEXTURE_RESIDENT,nullptr,nullptr);}
+    else parameter_changed(target,name,value,nullptr);
+}
+static void APIENTRY pop_attrib_hook();
+// The mod's own texture calls, observed through its own imports.
+static void (APIENTRY *own_bind_texture)(GLenum,GLuint)=glBindTexture;
+static void (APIENTRY *own_tex_parameteri)(GLenum,GLenum,GLint)=glTexParameteri;
+static void (APIENTRY *own_tex_parameterf)(GLenum,GLenum,GLfloat)=glTexParameterf;
+static void (APIENTRY *own_tex_parameterfv)(GLenum,GLenum,const GLfloat*)=glTexParameterfv;
+static void (APIENTRY *own_tex_parameteriv)(GLenum,GLenum,const GLint*)=glTexParameteriv;
+static void (APIENTRY *own_push_attrib)(GLbitfield)=glPushAttrib;
+static void (APIENTRY *own_pop_attrib)()=glPopAttrib;
+static void APIENTRY own_bind_texture_hook(GLenum target,GLuint id){own_bind_texture(target,id);bound_texture(target,id);}
+static void APIENTRY own_tex_parameteri_hook(GLenum target,GLenum name,GLint value){
+    own_tex_parameteri(target,name,value);parameter_changed(target,name,&value,nullptr);
+}
+static void APIENTRY own_tex_parameterf_hook(GLenum target,GLenum name,GLfloat value){
+    own_tex_parameterf(target,name,value);parameter_changed(target,name,nullptr,&value);
+}
+static void APIENTRY own_tex_parameterfv_hook(GLenum target,GLenum name,const GLfloat* value){
+    own_tex_parameterfv(target,name,value);parameter_changed(target,name,nullptr,value);
+}
+static void APIENTRY own_tex_parameteriv_hook(GLenum target,GLenum name,const GLint* value){
+    own_tex_parameteriv(target,name,value);
+    if(name==GL_TEXTURE_BORDER_COLOR){if(target==GL_TEXTURE_2D)parameter_changed(target,GL_TEXTURE_RESIDENT,nullptr,nullptr);}
+    else parameter_changed(target,name,value,nullptr);
+}
+// A texture attribute restore brings back the bindings, the active unit and
+// the parameters of the textures bound at the push. Those textures are read
+// again; unknown bindings at the push forget every parameter. Other
+// attribute groups leave textures alone.
+struct SavedTextures {bool texture=false;GLint binding[4],active=-1;};
+static std::vector<SavedTextures> own_attrib_stack,engine_attrib_stack;
+static bool engine_pushes_observed=false;
+static void pushed_attributes(std::vector<SavedTextures>& stack,GLbitfield mask){
+    SavedTextures saved;saved.texture=(mask&GL_TEXTURE_BIT)!=0;
+    if(saved.texture&&loaded&&parameters_persist()){
+        const GLint active=tracked_active_texture();
+        for(int j=0;j<4;j++)if(unit_binding[j]<0){pActiveTexture(GL_TEXTURE0+j);glGetIntegerv(GL_TEXTURE_BINDING_2D,&unit_binding[j]);}
+        pActiveTexture(active);
+    }
+    memcpy(saved.binding,unit_binding,sizeof(saved.binding));saved.active=glew_state::active;
+    if(stack.size()<64)stack.push_back(saved);else stack.clear();
+}
+static void popped_attributes(std::vector<SavedTextures>& stack){
+    if(stack.empty()){++parameter_events.own_pop_all;parameter_cache.clear();forget_bindings();glew_state::active=-1;return;}
+    const SavedTextures saved=stack.back();stack.pop_back();
+    if(!saved.texture)return;
+    bool all_known=true;
+    for(GLint id:saved.binding){if(id<0)all_known=false;else if(id)parameter_cache.erase(GLuint(id));}
+    if(!all_known){++parameter_events.own_pop_all;parameter_cache.clear();}else ++parameter_events.own_pop_erase;
+    memcpy(unit_binding,saved.binding,sizeof(unit_binding));
+    glew_state::active=saved.active;
+}
+static void APIENTRY own_push_attrib_hook(GLbitfield mask){own_push_attrib(mask);pushed_attributes(own_attrib_stack,mask);}
+static void APIENTRY own_pop_attrib_hook(){own_pop_attrib();popped_attributes(own_attrib_stack);}
+static void (APIENTRY *real_push_attrib)(GLbitfield)=glPushAttrib;
+static std::unordered_map<unsigned,unsigned> engine_push_masks; // query_count diagnostics
+static void APIENTRY push_attrib_hook(GLbitfield mask);
+// Binding of the active unit for a capture.
+static GLint sampled_binding(){
+    const int unit=known_unit();
+    if(unit<0){GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);return id;}
+    GLint& known=unit_binding[unit];
+    if(known<0){glGetIntegerv(GL_TEXTURE_BINDING_2D,&known);return known;}
+    static unsigned reads=0;
+    if(cache_check||(++reads&cache_sample_mask)==0){
+        GLint fresh=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&fresh);
+        if(cache_check)++cache_check_stats.bindings;
+        if(fresh!=known){
+            if(cache_check){
+                ++cache_check_stats.binding_mismatches;
+                char line[96];snprintf(line,sizeof(line),"binding mismatch unit %d: %d cached %d\n",unit,fresh,known);log(line);
+            }else{
+                binding_tracking=false;forget_bindings();parameter_cache.clear();
+                log("texture binding tracking mismatch; reading bindings on every draw for this session\n");
+                return fresh;
+            }
+            known=fresh;
+        }
+    }
+    return known;
+}
+static bool own_texture_names_observed();
+static TextureParameters bound_texture_parameters(GLuint id){
+    if(deck_renderer||!parameter_cache_enabled)return texture_parameters();
+    auto found=parameter_cache.find(id);
+    if(found!=parameter_cache.end()){
+        static unsigned parameter_reads=0;
+        if(cache_check||(++parameter_reads&cache_sample_mask)==0){
+            if(cache_check)++cache_check_stats.parameters;
+            const auto fresh=texture_parameters();
+            if(memcmp(&fresh,&found->second,sizeof(fresh))){
+                if(cache_check){
+                    ++cache_check_stats.parameter_mismatches;
+                    const auto& c=found->second;char line[200];
+                    snprintf(line,sizeof(line),"parameter mismatch texture %u | min %x/%x mag %x/%x wrap %x,%x/%x,%x levels %d,%d/%d,%d\n",id,
+                        fresh.min_filter,c.min_filter,fresh.mag_filter,c.mag_filter,fresh.wrap_s,fresh.wrap_t,c.wrap_s,c.wrap_t,
+                        fresh.base_level,fresh.max_level,c.base_level,c.max_level);
+                    log(line);
+                }
+                else{parameter_cache_enabled=false;parameter_cache.clear();
+                    log("texture parameter cache mismatch; reading parameters on every draw for this session\n");return fresh;}
+                found->second=fresh;
+            }
+        }
+        return found->second;
+    }
+    const auto values=texture_parameters();
+    ++parameter_events.misses;
+    if(parameter_cache.size()>=512)parameter_cache.clear();
+    parameter_cache.emplace(id,values);
+    return values;
+}
 static void apply_texture_parameters(const TextureParameters&p){
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,p.min_filter);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,p.mag_filter);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,p.wrap_s);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,p.wrap_t);
@@ -485,7 +716,7 @@ static std::shared_ptr<TextureCopy> freeze_texture(GLuint id){
 static void invalidate_texture(GLenum target){
     if(inside||!loaded||target!=GL_TEXTURE_2D||wglGetCurrentContext()!=context)return;
     if(texture_cache.empty())return;
-    GLint id;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);if(texture_cache.erase(id))texture_updates++;
+    const GLint id=active_binding();if(texture_cache.erase(id))texture_updates++;
 }
 static void APIENTRY tex_image_hook(GLenum target,GLint level,GLint format,GLsizei w,GLsizei h,GLint border,GLenum pixel_format,GLenum type,const void*data){
     invalidate_texture(target);real_tex_image(target,level,format,w,h,border,pixel_format,type,data);
@@ -496,8 +727,30 @@ static void APIENTRY tex_subimage_hook(GLenum target,GLint level,GLint x,GLint y
 static void APIENTRY copy_tex_hook(GLenum target,GLint level,GLenum format,GLint x,GLint y,GLsizei w,GLsizei h,GLint border){
     invalidate_texture(target);real_copy_tex(target,level,format,x,y,w,h,border);
 }
+// A texture name can return with new parameters after a delete. Forget
+// every name the engine, GLEW or the mod itself creates or deletes.
+static void forget_texture_names(GLsizei count,const GLuint* ids){
+    if(ids)for(GLsizei i=0;i<count;i++){
+        parameter_cache.erase(ids[i]);
+        // Deleting a bound texture binds zero in its place.
+        for(auto& b:unit_binding)if(b==GLint(ids[i]))b=-1;
+    }
+}
+static void (APIENTRY *real_gen_textures)(GLsizei,GLuint*)=glGenTextures;
+static void APIENTRY gen_textures_hook(GLsizei count,GLuint* ids){
+    real_gen_textures(count,ids);forget_texture_names(count,ids);
+}
+static void (APIENTRY *own_gen_textures)(GLsizei,GLuint*)=glGenTextures;
+static void (APIENTRY *own_delete_textures)(GLsizei,const GLuint*)=glDeleteTextures;
+static void APIENTRY own_gen_textures_hook(GLsizei count,GLuint* ids){
+    own_gen_textures(count,ids);forget_texture_names(count,ids);
+}
+static void APIENTRY own_delete_textures_hook(GLsizei count,const GLuint* ids){
+    forget_texture_names(count,ids);own_delete_textures(count,ids);
+}
 static void APIENTRY delete_textures_hook(GLsizei count,const GLuint*ids){
     if(!inside&&loaded&&wglGetCurrentContext()==context)for(int i=0;i<count;i++)texture_cache.erase(ids[i]);
+    forget_texture_names(count,ids);
     real_delete_textures(count,ids);
 }
 #include "field_raster.h"
@@ -513,15 +766,241 @@ static bool uses_blend_constant(GLint factor){
     return factor==GL_CONSTANT_COLOR||factor==GL_ONE_MINUS_CONSTANT_COLOR||
            factor==GL_CONSTANT_ALPHA||factor==GL_ONE_MINUS_CONSTANT_ALPHA;
 }
+// Windows: fixed-function state the engine changes only through imported
+// calls the mod observes. One read is kept until such a call, a swap or any
+// presentation by the mod. A sampled full read guards the cache: a single
+// mismatch turns it off for the session.
+struct FixedRead {
+    GLint viewport[4],scissor[4],front_face,shade,depth_func,cull_face,alpha_func,logic,clear_stencil,polygon[2],env[4];
+    GLboolean clip,depth,blend,cull,alpha,scissor_on,logic_on,offset_fill,srgb,mask[4],depth_mask,texture[4],extra[3];
+    GLint src_rgb,dst_rgb,src_alpha,dst_alpha,eq_rgb,eq_alpha;GLfloat blend_color[4];
+    GLdouble clear_depth,depth_range[2];
+    GLfloat alpha_ref,clear_color[4],offset_factor,offset_units,line_width,point_size;
+};
+static bool fixed_cache_enabled=false,fixed_cache_valid=false;
+// query_count diagnostics: full reads and what forgot the cached state.
+static unsigned fixed_full_reads=0,fixed_forgets[8]={};
+// Values the GLEW observers follow; read from the driver when unknown.
+static bool glew_state_disabled=false;
+static GLint tracked_value(GLint& value,GLenum name){
+    if(!glew_state::installed){GLint fresh=0;glGetIntegerv(name,&fresh);return fresh;}
+    if(value<0)glGetIntegerv(name,&value);
+    return value;
+}
+static GLint tracked_active_texture(){return tracked_value(glew_state::active,GL_ACTIVE_TEXTURE);}
+static GLint tracked_client_texture(){return tracked_value(glew_state::client,GL_CLIENT_ACTIVE_TEXTURE);}
+static GLint tracked_program(){return tracked_value(glew_state::program,GL_CURRENT_PROGRAM);}
+static GLint tracked_array_buffer(){return tracked_value(glew_state::array_buffer,GL_ARRAY_BUFFER_BINDING);}
+static GLint tracked_element_buffer(){return tracked_value(glew_state::element_buffer,GL_ELEMENT_ARRAY_BUFFER_BINDING);}
+static FixedRead fixed_cache;
+static unsigned fixed_cache_reads=0;
+// Both stencil faces, followed through the engine's stencil calls. Masks
+// keep their bits as the driver returns them; a reference out of the 8-bit
+// range, which the driver clamps, is read again instead. A driver that
+// returns masks differently fails the sampled check and turns this off.
+static struct StencilCache {bool known=false;GLint face[2][7];} stencil_cache;
+static bool stencil_cache_enabled=false;
+// Matrices: the engine loads them through imported calls. A load copies
+// the given matrix; any other change forgets the matrix it touches.
+static struct MatrixCache {bool mode_known=false;GLint mode=GL_MODELVIEW;bool model=false,projection=false,texture=false;
+    float m[16],p[16],t[4][16];} matrix_cache;
+static void forget_fixed_state(){++fixed_forgets[0];fixed_cache_valid=false;stencil_cache.known=false;matrix_cache.mode_known=matrix_cache.model=matrix_cache.projection=matrix_cache.texture=false;glew_state::forget();}
+static FixedRead read_fixed_state(){
+    FixedRead f;memset(&f,0,sizeof(f));
+    for(int j=0;j<6;j++)f.clip|=glIsEnabled(GL_CLIP_PLANE0+j);
+    glGetIntegerv(GL_VIEWPORT,f.viewport);glGetIntegerv(GL_SCISSOR_BOX,f.scissor);
+    f.depth=glIsEnabled(GL_DEPTH_TEST);f.blend=glIsEnabled(GL_BLEND);f.cull=glIsEnabled(GL_CULL_FACE);
+    f.alpha=glIsEnabled(GL_ALPHA_TEST);f.scissor_on=glIsEnabled(GL_SCISSOR_TEST);f.logic_on=glIsEnabled(GL_COLOR_LOGIC_OP);
+    f.offset_fill=glIsEnabled(GL_POLYGON_OFFSET_FILL);f.srgb=glIsEnabled(GL_FRAMEBUFFER_SRGB);
+    f.extra[0]=glIsEnabled(GL_STENCIL_TEST);f.extra[1]=glIsEnabled(GL_FOG);f.extra[2]=glIsEnabled(GL_LIGHTING);
+    glGetIntegerv(GL_BLEND_SRC_RGB,&f.src_rgb);glGetIntegerv(GL_BLEND_DST_RGB,&f.dst_rgb);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA,&f.src_alpha);glGetIntegerv(GL_BLEND_DST_ALPHA,&f.dst_alpha);
+    glGetIntegerv(GL_BLEND_EQUATION_RGB,&f.eq_rgb);glGetIntegerv(GL_BLEND_EQUATION_ALPHA,&f.eq_alpha);
+    glGetFloatv(GL_BLEND_COLOR,f.blend_color);
+    glGetIntegerv(GL_FRONT_FACE,&f.front_face);glGetIntegerv(GL_SHADE_MODEL,&f.shade);
+    glGetIntegerv(GL_DEPTH_FUNC,&f.depth_func);glGetIntegerv(GL_CULL_FACE_MODE,&f.cull_face);
+    glGetIntegerv(GL_ALPHA_TEST_FUNC,&f.alpha_func);glGetFloatv(GL_ALPHA_TEST_REF,&f.alpha_ref);
+    glGetIntegerv(GL_LOGIC_OP_MODE,&f.logic);
+    glGetIntegerv(GL_STENCIL_CLEAR_VALUE,&f.clear_stencil);
+    glGetDoublev(GL_DEPTH_CLEAR_VALUE,&f.clear_depth);glGetFloatv(GL_COLOR_CLEAR_VALUE,f.clear_color);
+    glGetIntegerv(GL_POLYGON_MODE,f.polygon);glGetBooleanv(GL_COLOR_WRITEMASK,f.mask);glGetBooleanv(GL_DEPTH_WRITEMASK,&f.depth_mask);
+    glGetDoublev(GL_DEPTH_RANGE,f.depth_range);
+    glGetFloatv(GL_POLYGON_OFFSET_FACTOR,&f.offset_factor);glGetFloatv(GL_POLYGON_OFFSET_UNITS,&f.offset_units);
+    glGetFloatv(GL_LINE_WIDTH,&f.line_width);glGetFloatv(GL_POINT_SIZE,&f.point_size);
+    GLint active=GL_TEXTURE0;glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
+    for(int j=0;j<4;j++){pActiveTexture(GL_TEXTURE0+j);f.texture[j]=glIsEnabled(GL_TEXTURE_2D);glGetTexEnviv(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,&f.env[j]);}
+    pActiveTexture(active);return f;
+}
+static const FixedRead* cached_fixed_state(){
+    if(!fixed_cache_enabled)return nullptr;
+    if(!fixed_cache_valid){++fixed_full_reads;fixed_cache=read_fixed_state();fixed_cache_valid=true;return &fixed_cache;}
+    // Verify a sample of cached reads, and every one in the diagnostic check.
+    if(cache_check||(++fixed_cache_reads&cache_sample_mask)==0){
+        const FixedRead fresh=read_fixed_state();
+        if(cache_check)++cache_check_stats.fixed;
+        if(glew_state::installed){
+            GLint fresh[5];
+            glGetIntegerv(GL_ACTIVE_TEXTURE,&fresh[0]);glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&fresh[1]);glGetIntegerv(GL_CURRENT_PROGRAM,&fresh[2]);
+            glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&fresh[3]);glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&fresh[4]);
+            const GLint known[5]={glew_state::active,glew_state::client,glew_state::program,glew_state::array_buffer,glew_state::element_buffer};
+            for(int k=0;k<5;k++)if(known[k]>=0&&known[k]!=fresh[k]){
+                if(cache_check){
+                    ++cache_check_stats.fixed_mismatches;
+                    char line[96];snprintf(line,sizeof(line),"tracked GLEW state %d mismatch: %d cached %d\n",k,fresh[k],known[k]);log(line);
+                    glew_state::forget();
+                }else{
+                    glew_state_disabled=true;glew_state::installed=false;glew_state::forget();
+                    log("tracked GLEW state mismatch; reading it on every draw for this session\n");
+                }
+                break;
+            }
+        }
+        if(!glew_state::installed){
+            // Equations and colour are read live without the GLEW observers.
+            fixed_cache.eq_rgb=fresh.eq_rgb;fixed_cache.eq_alpha=fresh.eq_alpha;
+            memcpy(fixed_cache.blend_color,fresh.blend_color,sizeof(fresh.blend_color));
+        }
+        bool matrices_same=true;
+        if(matrix_cache.model||matrix_cache.projection||matrix_cache.texture){
+            float m[16];
+            if(matrix_cache.model){glGetFloatv(GL_MODELVIEW_MATRIX,m);matrices_same&=!memcmp(m,matrix_cache.m,sizeof(m));}
+            if(matrix_cache.projection){glGetFloatv(GL_PROJECTION_MATRIX,m);matrices_same&=!memcmp(m,matrix_cache.p,sizeof(m));}
+            if(matrix_cache.texture){
+                GLint active=GL_TEXTURE0;glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
+                for(int j=0;j<4;j++){pActiveTexture(GL_TEXTURE0+j);glGetFloatv(GL_TEXTURE_MATRIX,m);matrices_same&=!memcmp(m,matrix_cache.t[j],sizeof(m));}
+                pActiveTexture(active);
+            }
+            if(matrix_cache.mode_known){GLint mode=0;glGetIntegerv(GL_MATRIX_MODE,&mode);matrices_same&=mode==matrix_cache.mode;}
+        }
+        if(cache_check&&(memcmp(&fresh,&fixed_cache,sizeof(fresh))||!matrices_same)){
+            static unsigned described=0;
+            if(described<40){
+                ++described;
+                std::string what="fixed mismatch:";
+#define FIELD(x) if(memcmp(&fresh.x,&fixed_cache.x,sizeof(fresh.x)))what+=" " #x;
+                FIELD(viewport)FIELD(scissor)FIELD(front_face)FIELD(shade)FIELD(depth_func)FIELD(cull_face)FIELD(alpha_func)FIELD(logic)
+                FIELD(clear_stencil)FIELD(polygon)FIELD(env)FIELD(clip)FIELD(depth)FIELD(blend)FIELD(cull)FIELD(alpha)FIELD(scissor_on)
+                FIELD(logic_on)FIELD(offset_fill)FIELD(srgb)FIELD(mask)FIELD(depth_mask)FIELD(texture)FIELD(extra)FIELD(src_rgb)FIELD(dst_rgb)
+                FIELD(src_alpha)FIELD(dst_alpha)FIELD(eq_rgb)FIELD(eq_alpha)FIELD(blend_color)FIELD(clear_depth)FIELD(depth_range)
+                FIELD(alpha_ref)FIELD(clear_color)FIELD(offset_factor)FIELD(offset_units)FIELD(line_width)FIELD(point_size)
+#undef FIELD
+                if(!matrices_same){
+                    float m[16];GLint mode=0;glGetIntegerv(GL_MATRIX_MODE,&mode);
+                    if(matrix_cache.model){glGetFloatv(GL_MODELVIEW_MATRIX,m);if(memcmp(m,matrix_cache.m,sizeof(m)))what+=" modelview";}
+                    if(matrix_cache.projection){glGetFloatv(GL_PROJECTION_MATRIX,m);if(memcmp(m,matrix_cache.p,sizeof(m)))what+=" projection";}
+                    if(matrix_cache.texture)what+=" (texture matrices tracked)";
+                    if(matrix_cache.mode_known&&mode!=matrix_cache.mode)what+=" matrix_mode";
+                }
+                char extra[96];snprintf(extra,sizeof(extra)," | src %x/%x cached %x/%x\n",fresh.src_rgb,fresh.dst_rgb,fixed_cache.src_rgb,fixed_cache.dst_rgb);
+                what+=extra;log(what.c_str());
+            }
+        }
+        if(memcmp(&fresh,&fixed_cache,sizeof(fresh))||!matrices_same){
+            if(!matrices_same)matrix_cache.model=matrix_cache.projection=matrix_cache.texture=matrix_cache.mode_known=false;
+            if(cache_check)++cache_check_stats.fixed_mismatches;
+            else{fixed_cache_enabled=false;log("fixed state cache mismatch; reading state on every draw for this session\n");return nullptr;}
+            fixed_cache=fresh;
+        }
+    }
+    return &fixed_cache;
+}
+static void read_stencil(GLint (&face)[2][7]){
+    for(int j=0;j<2;j++)for(int k=0;k<7;k++)glGetIntegerv(stencil_keys[j][k],&face[j][k]);
+}
+static const GLint (*cached_stencil())[7]{
+    if(!stencil_cache_enabled||!glew_state::installed)return nullptr;
+    auto& c=stencil_cache;
+    if(!c.known){read_stencil(c.face);c.known=true;return c.face;}
+    static unsigned reads=0;
+    if(cache_check||(++reads&cache_sample_mask)==0){
+        GLint fresh[2][7];read_stencil(fresh);
+        if(cache_check)++cache_check_stats.stencil;
+        if(memcmp(fresh,c.face,sizeof(fresh))){
+            if(cache_check){
+                ++cache_check_stats.stencil_mismatches;
+                static unsigned described=0;
+                if(described++<20){
+                    std::string what="stencil mismatch:";
+                    for(int j=0;j<2;j++)for(int k=0;k<7;k++)if(fresh[j][k]!=c.face[j][k]){
+                        char item[48];snprintf(item,sizeof(item)," %d.%d=%x cached %x",j,k,unsigned(fresh[j][k]),unsigned(c.face[j][k]));what+=item;}
+                    what+="\n";log(what.c_str());
+                }
+            }else{
+                stencil_cache_enabled=false;c.known=false;
+                log("stencil cache mismatch; reading stencil state on every draw for this session\n");
+                return nullptr;
+            }
+            memcpy(c.face,fresh,sizeof(fresh));
+        }
+    }
+    return c.face;
+}
 static State get_state(RasterExtra* extra=nullptr,bool stencil_clear=false,unsigned* inputs=nullptr,bool terrain_draw=false) {
-    State s{};GLint active;glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
-    if(extra)read_extra(*extra,stencil_clear);
+    State s{};
+    const FixedRead* fixed=terrain_draw?nullptr:cached_fixed_state();
+    GLint active;
+    if(fixed)active=tracked_active_texture();else glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
+    if(extra){
+        const GLint (*faces)[7]=fixed&&(fixed->extra[0]||stencil_clear)?cached_stencil():nullptr;
+        read_extra(*extra,stencil_clear,fixed?fixed->extra:nullptr,faces);
+    }
+    if(fixed){
+        demand(!fixed->clip,"clip planes unsupported");
+        memcpy(s.viewport,fixed->viewport,sizeof(s.viewport));memcpy(s.scissor,fixed->scissor,sizeof(s.scissor));
+    }else{
     for(int j=0;j<6;j++)demand(!glIsEnabled(GL_CLIP_PLANE0+j),"clip planes unsupported");
     glGetIntegerv(GL_VIEWPORT,s.viewport);glGetIntegerv(GL_SCISSOR_BOX,s.scissor);
-    glGetIntegerv(GL_CURRENT_PROGRAM,&s.program);s.uniforms=uniforms(s.program,inputs,terrain_draw);
+    }
+    if(fixed)s.program=tracked_program();else glGetIntegerv(GL_CURRENT_PROGRAM,&s.program);
+    s.uniforms=uniforms(s.program,inputs,terrain_draw);
     if(extra){demand(!extra->lighting||s.program||stencil_clear,"fixed-function light parameters not captured");
         demand(!extra->fog||s.program||extra->fog_source==GL_FRAGMENT_DEPTH,"fixed-function fog coordinate array unsupported");}
-    glGetFloatv(GL_MODELVIEW_MATRIX,s.model);glGetFloatv(GL_PROJECTION_MATRIX,s.projection);
+    if(fixed){
+        auto& mc=matrix_cache;
+        if(!mc.model){glGetFloatv(GL_MODELVIEW_MATRIX,mc.m);mc.model=true;}
+        if(!mc.projection){glGetFloatv(GL_PROJECTION_MATRIX,mc.p);mc.projection=true;}
+        if(!mc.mode_known){glGetIntegerv(GL_MATRIX_MODE,&mc.mode);mc.mode_known=true;}
+        memcpy(s.model,mc.m,sizeof(s.model));memcpy(s.projection,mc.p,sizeof(s.projection));
+    }else{glGetFloatv(GL_MODELVIEW_MATRIX,s.model);glGetFloatv(GL_PROJECTION_MATRIX,s.projection);}
+    if(fixed){
+        const auto& f=*fixed;
+        s.depth=f.depth;s.blend=f.blend;s.cull=f.cull;s.alpha=f.alpha;s.scissor_on=f.scissor_on;s.logic_on=f.logic_on;
+        s.offset_fill=f.offset_fill;s.srgb=f.srgb;s.front_face=f.front_face;s.shade=f.shade;s.depth_func=f.depth_func;
+        s.cull_face=f.cull_face;s.alpha_func=f.alpha_func;s.alpha_ref=f.alpha_ref;s.logic=f.logic;
+        if(s.blend){
+            // Equations and the constant colour change through GLEW entries:
+            // the cached values hold only while those are observed.
+            s.src_rgb=f.src_rgb;s.dst_rgb=f.dst_rgb;s.src_alpha=f.src_alpha;s.dst_alpha=f.dst_alpha;
+            if(glew_state::installed){s.eq_rgb=f.eq_rgb;s.eq_alpha=f.eq_alpha;memcpy(s.blend_color,f.blend_color,sizeof(s.blend_color));}
+            else{
+                glGetIntegerv(GL_BLEND_EQUATION_RGB,&s.eq_rgb);glGetIntegerv(GL_BLEND_EQUATION_ALPHA,&s.eq_alpha);
+                glGetFloatv(GL_BLEND_COLOR,s.blend_color);
+            }
+        }else{
+            // Factors of a disabled blend never reach a pixel; the replay
+            // restores the same disabled state with neutral factors.
+            s.src_rgb=s.src_alpha=GL_ONE;s.dst_rgb=s.dst_alpha=GL_ZERO;s.eq_rgb=s.eq_alpha=GL_FUNC_ADD;
+        }
+        s.clear_stencil=f.clear_stencil;s.clear_depth=f.clear_depth;memcpy(s.clear_color,f.clear_color,sizeof(s.clear_color));
+        memcpy(s.polygon,f.polygon,sizeof(s.polygon));memcpy(s.mask,f.mask,sizeof(s.mask));s.depth_mask=f.depth_mask;
+        memcpy(s.depth_range,f.depth_range,sizeof(s.depth_range));
+        s.offset_factor=f.offset_factor;s.offset_units=f.offset_units;s.line_width=f.line_width;s.point_size=f.point_size;
+        unsigned sampled=0;
+        for(const auto& u:s.uniforms)if(u.type==GL_SAMPLER_2D)sampled|=1u<<u.i[0];
+        const bool texture_matrices=matrix_cache.texture;
+        for(int j=0;j<4;j++){auto&t=s.texture[j];
+            t.enabled=f.texture[j];t.env=f.env[j];
+            const bool used=!inputs||(s.program?bool(sampled&(1u<<j)):t.enabled);
+            if(used||!texture_matrices)pActiveTexture(GL_TEXTURE0+j);
+            if(used)t.id=sampled_binding();
+            if(t.id)t.parameters=bound_texture_parameters(GLuint(t.id));
+            if(texture_matrices)memcpy(t.matrix,matrix_cache.t[j],sizeof(t.matrix));
+            else{glGetFloatv(GL_TEXTURE_MATRIX,t.matrix);memcpy(matrix_cache.t[j],t.matrix,sizeof(t.matrix));}
+            if(!used){t.enabled=false;t.env=GL_MODULATE;}
+            if(t.enabled&&t.env!=GL_MODULATE&&t.env!=GL_REPLACE&&t.env!=GL_DECAL){pActiveTexture(active);demand(false,"texture combining unsupported");}}
+        matrix_cache.texture=true;
+        pActiveTexture(active);return s;
+    }
     s.depth=glIsEnabled(GL_DEPTH_TEST);s.blend=glIsEnabled(GL_BLEND);s.cull=glIsEnabled(GL_CULL_FACE);
     s.alpha=glIsEnabled(GL_ALPHA_TEST);s.scissor_on=glIsEnabled(GL_SCISSOR_TEST);s.logic_on=glIsEnabled(GL_COLOR_LOGIC_OP);
     s.offset_fill=glIsEnabled(GL_POLYGON_OFFSET_FILL);
@@ -561,7 +1040,7 @@ static State get_state(RasterExtra* extra=nullptr,bool stencil_clear=false,unsig
         if(!unused_sampler)t.enabled=glIsEnabled(GL_TEXTURE_2D);
         const bool used=!inputs||(s.program?bool(sampled&(1u<<j)):t.enabled);
         if(used)glGetIntegerv(GL_TEXTURE_BINDING_2D,&t.id);
-        if(t.id)t.parameters=texture_parameters();
+        if(t.id)t.parameters=bound_texture_parameters(GLuint(t.id));
         if(!deck_renderer||used)glGetTexEnviv(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,&t.env);
         glGetFloatv(GL_TEXTURE_MATRIX,t.matrix);
         if(!used){t.enabled=false;t.env=GL_MODULATE;}
@@ -844,8 +1323,16 @@ static bool capture_start(Op* clear=nullptr) {
     if(!building.started){RECT r{};demand(GetClientRect(WindowFromDC(dc),&r),"no drawable");
         building.w=r.right;building.h=r.bottom;demand(r.right>0&&r.bottom>0&&r.right<=8192&&r.bottom<=8192,"drawable extent unsupported");
         if(deck_battle_capture()){capture_regions={};world_bindings::begin_frame();}
+        else if(!deck_renderer){world_bindings::begin_frame();glew_state::intact();if(!parameters_persist()){++parameter_events.frame;parameter_cache.clear();}forget_bindings();forget_fixed_state();}
         building.started=true;}
-    GLint fbo=0;if(deck_battle_capture())fbo=world_bindings::draw_target();
+    GLint fbo=0;
+    if(deck_battle_capture()||!deck_renderer){
+        fbo=world_bindings::draw_target();
+        if(cache_check&&!deck_renderer&&world_bindings::tracked){
+            GLint fresh=0;glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fresh);++cache_check_stats.targets;
+            if(fresh!=fbo){++cache_check_stats.target_mismatches;fbo=fresh;world_bindings::cached_target=fresh;}
+        }
+    }
     else glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
     // FFVIII reattaches multiple particle textures to the same scratch FBO
     // during one attack. Each texture retains its own image when detached.
@@ -935,14 +1422,81 @@ static bool readable(const void* pointer,size_t bytes,ReadableRegion* known=null
     return true;
 }
 struct Array {const BYTE*p=nullptr;GLint type=GL_FLOAT,size=4,stride=0;bool enabled=false;};
-static Array array(GLenum enable,GLenum pointer,GLenum size,GLenum type,GLenum stride,GLenum buffer) {
-    Array a;a.enabled=glIsEnabled(enable);if(!a.enabled)return a;
-    GLint binding=0;glGetIntegerv(buffer,&binding);demand(!binding,"VBO client arrays unsupported");
-    glGetPointerv(pointer,(void**)&a.p);if(size)glGetIntegerv(size,&a.size);else a.size=3;
-    glGetIntegerv(type,&a.type);glGetIntegerv(stride,&a.stride);
+// Raw client array state as the driver reports it, before validation.
+struct RawArray {const BYTE*p=nullptr;GLint size=4,type=GL_FLOAT,stride=0,binding=0;bool enabled=false;
+    bool operator==(const RawArray& o)const{return p==o.p&&size==o.size&&type==o.type&&stride==o.stride&&binding==o.binding&&enabled==o.enabled;}};
+static RawArray query_array(GLenum enable,GLenum pointer,GLenum size,GLenum type,GLenum stride,GLenum buffer,bool complete){
+    RawArray a;a.enabled=glIsEnabled(enable);if(!a.enabled&&!complete)return a;
+    glGetIntegerv(buffer,&a.binding);glGetPointerv(pointer,(void**)&a.p);
+    if(size)glGetIntegerv(size,&a.size);else a.size=3;
+    glGetIntegerv(type,&a.type);glGetIntegerv(stride,&a.stride);return a;
+}
+static Array checked_array(const RawArray& raw){
+    Array a;a.enabled=raw.enabled;if(!a.enabled)return a;
+    demand(!raw.binding,"VBO client arrays unsupported");
+    a.p=raw.p;a.size=raw.size;a.type=raw.type;a.stride=raw.stride;
     demand(a.size>=1&&a.size<=4&&(a.type==GL_FLOAT||a.type==GL_UNSIGNED_BYTE),"client array format unsupported");
     if(!a.stride)a.stride=a.size*(a.type==GL_FLOAT?4:1);
     demand(a.stride>0&&a.stride<4096,"client array stride unsupported");return a;
+}
+static Array array(GLenum enable,GLenum pointer,GLenum size,GLenum type,GLenum stride,GLenum buffer) {
+    return checked_array(query_array(enable,pointer,size,type,stride,buffer,false));
+}
+// Windows: the engine changes client arrays only through four imported
+// calls. Observe them and keep the last complete query between the draws of
+// one frame. Every swap and every presentation by the mod forgets it.
+struct ArrayShadow {bool valid=false;RawArray pos,color,normal,uv[4];};
+static ArrayShadow array_shadow;
+static void forget_client_arrays(){array_shadow.valid=false;}
+static bool array_shadow_enabled=false;
+static RawArray query_texcoord_array(int unit,bool complete){
+    pClientActiveTexture(GL_TEXTURE0+unit);
+    return query_array(GL_TEXTURE_COORD_ARRAY,GL_TEXTURE_COORD_ARRAY_POINTER,GL_TEXTURE_COORD_ARRAY_SIZE,GL_TEXTURE_COORD_ARRAY_TYPE,GL_TEXTURE_COORD_ARRAY_STRIDE,GL_TEXTURE_COORD_ARRAY_BUFFER_BINDING,complete);
+}
+static ArrayShadow query_array_shadow(){
+    ArrayShadow s;GLint client=GL_TEXTURE0;glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&client);
+    s.pos=query_array(GL_VERTEX_ARRAY,GL_VERTEX_ARRAY_POINTER,GL_VERTEX_ARRAY_SIZE,GL_VERTEX_ARRAY_TYPE,GL_VERTEX_ARRAY_STRIDE,GL_VERTEX_ARRAY_BUFFER_BINDING,true);
+    s.color=query_array(GL_COLOR_ARRAY,GL_COLOR_ARRAY_POINTER,GL_COLOR_ARRAY_SIZE,GL_COLOR_ARRAY_TYPE,GL_COLOR_ARRAY_STRIDE,GL_COLOR_ARRAY_BUFFER_BINDING,true);
+    s.normal=query_array(GL_NORMAL_ARRAY,GL_NORMAL_ARRAY_POINTER,0,GL_NORMAL_ARRAY_TYPE,GL_NORMAL_ARRAY_STRIDE,GL_NORMAL_ARRAY_BUFFER_BINDING,true);
+    for(int j=0;j<4;j++)s.uv[j]=query_texcoord_array(j,true);
+    pClientActiveTexture(client);s.valid=true;return s;
+}
+static void (APIENTRY *real_vertex_pointer)(GLint,GLenum,GLsizei,const void*)=glVertexPointer;
+static void (APIENTRY *real_color_pointer)(GLint,GLenum,GLsizei,const void*)=glColorPointer;
+static void (APIENTRY *real_texcoord_pointer)(GLint,GLenum,GLsizei,const void*)=glTexCoordPointer;
+static void (APIENTRY *real_enable_client_state)(GLenum)=glEnableClientState;
+// The array buffer binding is checked once per draw instead of on every
+// pointer call: a draw with a bound buffer reads the full state again.
+static void shadow_pointer(RawArray& a,GLint size,GLenum type,GLsizei stride,const void* pointer){
+    a.p=static_cast<const BYTE*>(pointer);a.size=size;a.type=GLint(type);a.stride=stride;a.binding=0;
+}
+static int shadow_client_unit(){
+    const GLint client=tracked_client_texture();
+    const int unit=client-GL_TEXTURE0;
+    if(unit<0||unit>=4)array_shadow.valid=false;
+    return unit;
+}
+static void APIENTRY vertex_pointer_hook(GLint size,GLenum type,GLsizei stride,const void* pointer){
+    real_vertex_pointer(size,type,stride,pointer);
+    if(array_shadow.valid)shadow_pointer(array_shadow.pos,size,type,stride,pointer);
+}
+static void APIENTRY color_pointer_hook(GLint size,GLenum type,GLsizei stride,const void* pointer){
+    real_color_pointer(size,type,stride,pointer);
+    if(array_shadow.valid)shadow_pointer(array_shadow.color,size,type,stride,pointer);
+}
+static void APIENTRY texcoord_pointer_hook(GLint size,GLenum type,GLsizei stride,const void* pointer){
+    real_texcoord_pointer(size,type,stride,pointer);
+    if(!array_shadow.valid)return;
+    const int unit=shadow_client_unit();
+    if(array_shadow.valid)shadow_pointer(array_shadow.uv[unit],size,type,stride,pointer);
+}
+static void APIENTRY enable_client_state_hook(GLenum cap){
+    real_enable_client_state(cap);
+    if(!array_shadow.valid)return;
+    if(cap==GL_VERTEX_ARRAY)array_shadow.pos.enabled=true;
+    else if(cap==GL_COLOR_ARRAY)array_shadow.color.enabled=true;
+    else if(cap==GL_NORMAL_ARRAY)array_shadow.normal.enabled=true;
+    else if(cap==GL_TEXTURE_COORD_ARRAY){const int unit=shadow_client_unit();if(array_shadow.valid)array_shadow.uv[unit].enabled=true;}
 }
 static void read_array(const Array&a,unsigned index,float*out,bool color) {
     const BYTE*p=a.p+size_t(index)*a.stride;
@@ -964,18 +1518,43 @@ template<class Visitor>static void visit_draw_indices(GLenum type,const void* da
     else visit_draw_indices<GLubyte>(indices,count,visit);
 }
 static void read_draw_vertices(Op& op,unsigned inputs,GLsizei count,GLenum type,const void*indices,CaptureRegions* regions=nullptr){
-    struct RestoreClient {GLint client;RestoreClient(){glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&client);}~RestoreClient(){pClientActiveTexture(client);}} restore_client;
-    GLint element=0;glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&element);
+    GLint element=0;
+    if(array_shadow_enabled)element=tracked_element_buffer();else glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&element);
     demand(!element,"index VBO unsupported");size_t bytes=type==GL_UNSIGNED_SHORT?2:type==GL_UNSIGNED_INT?4:type==GL_UNSIGNED_BYTE?1:0;
     demand(bytes&&readable(indices,size_t(count)*bytes,regions?&regions->indices:nullptr),"index memory invalid");
     unsigned maxid=0;
     visit_draw_indices(type,indices,count,[&](int,unsigned id){maxid=std::max(maxid,id);});
     demand(maxid<1000000,"index range too large");
     op.vertices.resize(count);
-    auto pos=array(GL_VERTEX_ARRAY,GL_VERTEX_ARRAY_POINTER,GL_VERTEX_ARRAY_SIZE,GL_VERTEX_ARRAY_TYPE,GL_VERTEX_ARRAY_STRIDE,GL_VERTEX_ARRAY_BUFFER_BINDING);
-    auto color=(inputs&4)?array(GL_COLOR_ARRAY,GL_COLOR_ARRAY_POINTER,GL_COLOR_ARRAY_SIZE,GL_COLOR_ARRAY_TYPE,GL_COLOR_ARRAY_STRIDE,GL_COLOR_ARRAY_BUFFER_BINDING):Array{};
-    auto normal=(inputs&2)?array(GL_NORMAL_ARRAY,GL_NORMAL_ARRAY_POINTER,0,GL_NORMAL_ARRAY_TYPE,GL_NORMAL_ARRAY_STRIDE,GL_NORMAL_ARRAY_BUFFER_BINDING):Array{};
-    Array uv[4];for(int j=0;j<4;j++)if(inputs&(8u<<j)){pClientActiveTexture(GL_TEXTURE0+j);uv[j]=array(GL_TEXTURE_COORD_ARRAY,GL_TEXTURE_COORD_ARRAY_POINTER,GL_TEXTURE_COORD_ARRAY_SIZE,GL_TEXTURE_COORD_ARRAY_TYPE,GL_TEXTURE_COORD_ARRAY_STRIDE,GL_TEXTURE_COORD_ARRAY_BUFFER_BINDING);}
+    Array pos,color,normal,uv[4];
+    if(array_shadow_enabled&&array_shadow.valid){
+        if(tracked_array_buffer())array_shadow.valid=false;
+    }
+    if(array_shadow_enabled){
+        static unsigned array_reads=0;
+        if(!array_shadow.valid)array_shadow=query_array_shadow();
+        else if(cache_check||(++array_reads&cache_sample_mask)==0){
+            const auto fresh=query_array_shadow();if(cache_check)++cache_check_stats.arrays;
+            bool same=fresh.pos==array_shadow.pos&&fresh.color==array_shadow.color&&fresh.normal==array_shadow.normal;
+            for(int j=0;j<4;j++)same=same&&fresh.uv[j]==array_shadow.uv[j];
+            if(!same&&!cache_check){
+                array_shadow_enabled=false;array_shadow.valid=false;
+                log("client array cache mismatch; reading arrays on every draw for this session\n");
+            }
+            if(!same&&cache_check)++cache_check_stats.array_mismatches;
+            array_shadow=fresh;
+        }
+        pos=checked_array(array_shadow.pos);
+        if(inputs&4)color=checked_array(array_shadow.color);
+        if(inputs&2)normal=checked_array(array_shadow.normal);
+        for(int j=0;j<4;j++)if(inputs&(8u<<j))uv[j]=checked_array(array_shadow.uv[j]);
+    }else{
+        struct RestoreClient {GLint client;RestoreClient(){glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&client);}~RestoreClient(){pClientActiveTexture(client);}} restore_client;
+        pos=array(GL_VERTEX_ARRAY,GL_VERTEX_ARRAY_POINTER,GL_VERTEX_ARRAY_SIZE,GL_VERTEX_ARRAY_TYPE,GL_VERTEX_ARRAY_STRIDE,GL_VERTEX_ARRAY_BUFFER_BINDING);
+        if(inputs&4)color=array(GL_COLOR_ARRAY,GL_COLOR_ARRAY_POINTER,GL_COLOR_ARRAY_SIZE,GL_COLOR_ARRAY_TYPE,GL_COLOR_ARRAY_STRIDE,GL_COLOR_ARRAY_BUFFER_BINDING);
+        if(inputs&2)normal=array(GL_NORMAL_ARRAY,GL_NORMAL_ARRAY_POINTER,0,GL_NORMAL_ARRAY_TYPE,GL_NORMAL_ARRAY_STRIDE,GL_NORMAL_ARRAY_BUFFER_BINDING);
+        for(int j=0;j<4;j++)if(inputs&(8u<<j))uv[j]=checked_array(query_texcoord_array(j,false));
+    }
     demand(pos.enabled,"vertex array disabled");
     ReadableRegion local;
     auto validate=[&](const Array&a,int attribute){if(a.enabled)demand(readable(a.p,size_t(maxid)*a.stride+a.size*(a.type==GL_FLOAT?4:1),regions?&regions->arrays[attribute]:&local),"vertex memory invalid");};
@@ -1009,8 +1588,56 @@ static bool field_draw_is_native(GLuint target){
     if(building.ops.back().target!=target)building.ops.emplace_back().target=target;
     return true;
 }
+// Where the CPU time of a captured draw goes, reported with the statistics.
+static struct CaptureSplit {double target=0,state=0,vertices=0,textures=0;unsigned draws=0;} capture_split;
+// Diagnostic: driver queries made by the mod itself. With the slow-query
+// marker each one also waits, to emulate a driver that serializes queries.
+static bool slow_query_test=false,in_capture_draw=false;
+// Diagnostic: the game leaves a GL_INVALID_ENUM pending at every draw, as a
+// player's driver did in a reported black screen.
+static bool foreign_error_test=false;
+// Some drivers report errors from the game's own calls (one player's driver
+// left GL_INVALID_ENUM pending at every frame). The game never reads them,
+// so clear them before the mod's own checks instead of rejecting the frame.
+// Report the first few, with where they were found.
+static unsigned foreign_errors=0;
+static void clear_foreign_errors(const char* where){
+    for(int i=0;i<16;++i){
+        const GLenum error=glGetError();
+        if(error==GL_NO_ERROR)return;
+        if(++foreign_errors<=4){
+            char line[160];
+            snprintf(line,sizeof(line),"GL error 0x%x left by the game or driver before %s; cleared\n",error,where);
+            log(line);
+        }
+    }
+}
+static double slow_query_seconds=.00002;
+static unsigned capture_queries=0,other_queries=0;
+static std::unordered_map<unsigned,unsigned> outside_query_names;
+static void diagnostic_query(unsigned name=0){
+    ++(in_capture_draw?capture_queries:other_queries);
+    ++outside_query_names[in_capture_draw?(name|0x80000000u):name];
+    if(slow_query_test){const double began=now();while(now()-began<slow_query_seconds){}}
+}
+static void (APIENTRY *real_get_integerv)(GLenum,GLint*)=glGetIntegerv;
+static void (APIENTRY *real_get_floatv)(GLenum,GLfloat*)=glGetFloatv;
+static void (APIENTRY *real_get_booleanv)(GLenum,GLboolean*)=glGetBooleanv;
+static GLboolean (APIENTRY *real_is_enabled)(GLenum)=glIsEnabled;
+static void (APIENTRY *real_get_pointerv)(GLenum,void**)=glGetPointerv;
+static void (APIENTRY *real_get_tex_parameteriv)(GLenum,GLenum,GLint*)=glGetTexParameteriv;
+static void APIENTRY diagnostic_get_integerv(GLenum a,GLint* b){diagnostic_query(a);real_get_integerv(a,b);}
+static void APIENTRY diagnostic_get_floatv(GLenum a,GLfloat* b){diagnostic_query(a);real_get_floatv(a,b);}
+static void APIENTRY diagnostic_get_booleanv(GLenum a,GLboolean* b){diagnostic_query(a);real_get_booleanv(a,b);}
+static GLboolean APIENTRY diagnostic_is_enabled(GLenum a){diagnostic_query(0x10000u|a);return real_is_enabled(a);}
+static void APIENTRY diagnostic_get_pointerv(GLenum a,void** b){diagnostic_query(0x20000u|a);real_get_pointerv(a,b);}
+static void APIENTRY diagnostic_get_tex_parameteriv(GLenum a,GLenum b,GLint* c){diagnostic_query(0x40000u|b);real_get_tex_parameteriv(a,b,c);}
 static void record_draw(GLenum mode,GLsizei count,GLenum type,const void*indices) {
+    const double split_start=now();
+    struct InCapture{InCapture(){in_capture_draw=true;}~InCapture(){in_capture_draw=false;}} in_capture;
     if(!capture_start())return;
+    double split_mark=now();capture_split.target+=split_mark-split_start;++capture_split.draws;
+    auto split=[&](double& slot){const double t=now();slot+=t-split_mark;split_mark=t;};
     if(deck_renderer&&field_draw_is_native(capture_target))return;
     demand(count>0&&unsigned(count)<=MAX_VERTICES&&building.vertex_count+count<=MAX_VERTICES,"vertex budget exceeded");
     demand(mode==GL_TRIANGLES||mode==GL_TRIANGLE_STRIP||mode==GL_TRIANGLE_FAN||mode==GL_LINES||mode==GL_POINTS||mode==GL_QUADS,"primitive mode unsupported");
@@ -1019,8 +1646,10 @@ static void record_draw(GLenum mode,GLsizei count,GLenum type,const void*indices
     const bool compact_draw=deck_renderer&&mode==GL_TRIANGLES&&
         (pooled||(display_settings.wide&&current.mode==2&&capture_target));
     unsigned inputs=127;Op op;op.mode=mode;op.target=capture_target;op.state=get_state(&op.raster,false,&inputs,compact_draw);
+    split(capture_split.state);
     if(pooled)draw_storage.take(op,count);
     read_draw_vertices(op,inputs,count,type,indices,battle?&capture_regions:nullptr);
+    split(capture_split.vertices);
     bool used_texture[4]={};
     for(int j=0;j<4;j++)used_texture[j]=!op.state.program&&op.state.texture[j].enabled;
     for(auto&u:op.state.uniforms)if(u.type==GL_SAMPLER_2D)used_texture[u.i[0]]=true;
@@ -1030,6 +1659,7 @@ static void record_draw(GLenum mode,GLsizei count,GLenum type,const void*indices
         for(const auto&entry:building.depth_texture_for_target)render_target|=entry.second==(GLuint)t.id;
         if(!render_target)t.copy=freeze_texture(t.id);
     }
+    split(capture_split.textures);
 #ifdef GEO_AUTOTEST
     // Full draw signatures are only consumed by diagnostic frame dumps.
     uint64_t key=hash(1469598103934665603ULL,&mode,sizeof(mode));
@@ -1064,8 +1694,12 @@ static void APIENTRY draw_hook(GLenum mode,GLsizei count,GLenum type,const void*
     }
     if(deck_renderer&&direct_world_frame()){direct_world_draw(mode,count,type,indices);return;}
     double began=loaded?now():0;
+    if(foreign_error_test&&loaded&&!inside)glEnable(0x7fff);
     try{if(count>0)record_draw(mode,count,type,indices);}catch(const std::exception&e){fail_frame(e.what());}
     if(began&&!inside){
+        // Diagnostic marker: reproduce a driver where every captured draw
+        // costs about half a millisecond, as reported on a GTX 1060.
+        if(slow_capture_test&&building.started)while(now()-began<.0005){}
         const double elapsed=now()-began;
         capture_seconds+=elapsed;capture_count++;
         if(deck_renderer&&current.mode==2&&display_settings.wide&&native_rate_for_mode(2))world_capture_time+=elapsed;
@@ -1098,7 +1732,7 @@ struct Guard {
         glPushAttrib(GL_ALL_ATTRIB_BITS);glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS);inside=true;
         // A frozen texture redirects every sampler mutation to our own copy.
         for(const auto&op:f.ops)for(const auto&t:op.state.texture)if(t.id&&!t.copy&&!texture_values.count(t.id)&&glIsTexture(t.id)){
-            glBindTexture(GL_TEXTURE_2D,t.id);texture_values.emplace(t.id,texture_parameters());}
+            glBindTexture(GL_TEXTURE_2D,t.id);texture_values.emplace(t.id,bound_texture_parameters(GLuint(t.id)));}
     }
     ~Guard(){
         for(const auto&entry:texture_values){glBindTexture(GL_TEXTURE_2D,entry.first);apply_texture_parameters(entry.second);}
@@ -1111,7 +1745,7 @@ struct Guard {
     void protect(const State&s){
         if(s.program&&!values.count(s.program))values.emplace(s.program,uniforms(s.program));
         for(const auto&t:s.texture)if(t.id&&!t.copy&&!texture_values.count(t.id)&&glIsTexture(t.id)){
-            glBindTexture(GL_TEXTURE_2D,t.id);texture_values.emplace(t.id,texture_parameters());}
+            glBindTexture(GL_TEXTURE_2D,t.id);texture_values.emplace(t.id,bound_texture_parameters(GLuint(t.id)));}
     }
 };
 static void transform(const float*m,const float*p,double*out){for(int r=0;r<4;r++){out[r]=0;for(int c=0;c<4;c++)out[r]+=double(m[c*4+r])*p[c];}}
@@ -1135,6 +1769,40 @@ static void initialize_deck_bindings(){
     world_bindings::install();
     world_state::install_buffers();
     deck_programs::install();
+}
+// GLEW fills its entries after the first hooked call on Windows. Retry on
+// each swap until both observers hold their verified entries.
+static unsigned observer_attempts=0;
+static void initialize_capture_observers(){
+    if(capture_cache_off||!engine)return;
+    world_bindings::assign_on_bind=true;
+    // A new context can make GLEW rewrite its entries over the observers.
+    if(world_bindings::installed&&!world_bindings::slot_is(engine_layout->framebuffer_bind,world_bindings::bind))
+        world_bindings::installed=false;
+    deck_programs::available();
+    glew_state::intact();
+    const bool before=world_bindings::installed&&deck_programs::installed&&glew_state::installed;
+    if(!world_bindings::installed)world_bindings::install();
+    if(!deck_programs::installed)deck_programs::install();
+    if(!glew_state::installed&&!glew_state_disabled&&world_bindings::installed){
+        glew_state::blend_equation_changed=[](GLenum rgb,GLenum alpha){if(fixed_cache_valid){fixed_cache.eq_rgb=GLint(rgb);fixed_cache.eq_alpha=GLint(alpha);}};
+        glew_state::blend_func_changed=[](GLenum a,GLenum b,GLenum c,GLenum d){
+            if(fixed_cache_valid){fixed_cache.src_rgb=GLint(a);fixed_cache.dst_rgb=GLint(b);fixed_cache.src_alpha=GLint(c);fixed_cache.dst_alpha=GLint(d);}};
+        glew_state::blend_color_changed=[]{++fixed_forgets[5];fixed_cache_valid=false;};
+        glew_state::vertex_array_changed=[]{array_shadow.valid=false;};
+        glew_state::texture_names_changed=[](GLsizei count,const GLuint* ids){forget_texture_names(count,ids);};
+        glew_state::stencil_changed=[]{stencil_cache.known=false;};
+        glew_state::texture_binding_changed=[]{forget_bindings();};
+        glew_state::install();
+    }
+    const bool ready=world_bindings::installed&&deck_programs::installed&&glew_state::installed;
+    ++observer_attempts;
+    if(ready==before&&(ready||observer_attempts!=600))return;
+    char observed[320];
+    snprintf(observed,sizeof(observed),"capture state observers | framebuffer binds %d | shader layouts %d | GLEW state %d (%u entries%s%s) | attempt %u\n",
+        int(world_bindings::installed),int(deck_programs::installed),int(glew_state::installed),unsigned(glew_state::patches.size()),
+        glew_state::failure[0]?", ":"",glew_state::failure,observer_attempts);
+    log(observed);
 }
 #include "infirmary/presentation.h"
 #include "field_blur.h"
@@ -1520,7 +2188,10 @@ static double output_period(){
 }
 static bool deck_native_layout_wait=false;
 static void track_source_budget(int mode,double interval,bool continuous){
-    if(!deck_renderer||!continuous){deck_source_budget={};return;}
+    // Windows uses the same budget: while the engine runs late, intermediate
+    // frames are drawn only inside the game's own idle waits, never between
+    // its draw calls, so presentation cannot delay the next engine tick.
+    if(!continuous){deck_source_budget={};return;}
     const double native_period=mode==3?1./15.:mode==6?1./60.:1./30.;
     deck_source_budget.observe(interval,native_period);
 }
@@ -1557,6 +2228,7 @@ static void finish_generated_output(){
     ++outputs;
     next_output=presentation_clock.next_slot(next_output,now(),output_period());
 }
+static double checkpoint_seconds=0; // presentations made during matching
 static void matching_pump(){
     if(deck_source_budget.busy||deck_needs_native_swap)return;
     present_reason=6;qa_stage(6);
@@ -1564,6 +2236,7 @@ static void matching_pump(){
     // shown on the preceding tick. Temporarily replay it at CPU checkpoints.
     double t=now();if(t<next_output||t-origin>period*1.5)return;
     present_during_wait(true);
+    checkpoint_seconds+=now()-t;
 }
 static bool test_capture_requested=false;
 #include "test_input.h"
@@ -1681,6 +2354,7 @@ static BOOL timed_swap(HDC handle,float alpha=-1,bool outer_restores=false,doubl
         deck_output.before_swap(alpha,began,outer_restores,native_replayed);
     const double swap_start=(deck_fixed_rate()||alpha>=0)?now():0;
     BOOL result=real_swap(handle);
+    array_shadow.valid=false;forget_fixed_state();forget_bindings();
     update_notice::after_swap(drawn_notice,result!=FALSE);
     if(result&&alpha>=0)presentation_clock.submitted(swap_start);
     if(!result&&alpha>=0)can_present=false;
@@ -1973,6 +2647,13 @@ static void stats(){static double last=0;static unsigned ps=0,po=0;
         "source %.2f/s | geometry presents %.2f/s | moved draws %u | parity pass %u fail %u | waits %u | %s\n",
         (sources-ps)/(t-last),(outputs-po)/(t-last),moving_draws,parity_ok,parity_fail,waits,can_present?"geometry":"native");
     write_stats(line);ps=sources;po=outputs;last=t;
+    {
+        static unsigned reported_foreign=0;
+        if(foreign_errors!=reported_foreign){
+            snprintf(line,sizeof(line),"GL errors left by the game or driver, cleared: %u\n",foreign_errors);
+            write_stats(line);reported_foreign=foreign_errors;
+        }
+    }
     if(deck_renderer){
         deck_cadence.report(write_stats);
         auto& budget=deck_wait_recovery;
@@ -2018,6 +2699,48 @@ static void stats(){static double last=0;static unsigned ps=0,po=0;
     snprintf(line,sizeof(line),"topology anchors %u | partial anchors %u | corrected references %u\n",topology_anchors,topology_partial,topology_corrected);write_stats(line);
     snprintf(line,sizeof(line),"CPU replay average %.3f ms | SwapBuffers average %.3f ms\n",replay_count?1000*replay_seconds/replay_count:0,presentation_count?1000*presentation_seconds/presentation_count:0);write_stats(line);
     snprintf(line,sizeof(line),"CPU capture/draw %.3f ms (%u draws) | match/frame %.3f ms | parity/frame %.3f ms (%u frames)\n",capture_count?1000*capture_seconds/capture_count:0,capture_count,matching_count?1000*matching_seconds/matching_count:0,matching_count?1000*parity_seconds/matching_count:0,matching_count);write_stats(line);
+    if(matching_count){
+        const double f=1000./matching_count;const double* m=match_stage_seconds;
+        snprintf(line,sizeof(line),"match stages ms/frame | correspondence %.3f | positions %.3f | topology %.3f | coherence %.3f | connectivity %.3f | invalid %.3f | finish %.3f | presentations inside %.3f | prepared %u wait %.3f\n",
+            m[0]*f,m[1]*f,m[2]*f,m[3]*f,m[4]*f,m[5]*f,m[6]*f,checkpoint_seconds*f,match_prepared_frames,match_take_seconds*f);
+        write_stats(line);
+    }
+    memset(match_stage_seconds,0,sizeof(match_stage_seconds));checkpoint_seconds=0;match_take_seconds=0;match_prepared_frames=0;
+    if(cache_check_stats.parameters||cache_check_stats.targets||cache_check_stats.arrays){
+        snprintf(line,sizeof(line),"cache check | texture parameters %u mismatches %u | draw targets %u mismatches %u | client arrays %u mismatches %u | fixed state %u mismatches %u | bindings %u mismatches %u | stencil %u mismatches %u\n",
+            cache_check_stats.parameters,cache_check_stats.parameter_mismatches,cache_check_stats.targets,cache_check_stats.target_mismatches,
+            cache_check_stats.arrays,cache_check_stats.array_mismatches,cache_check_stats.fixed,cache_check_stats.fixed_mismatches,
+            cache_check_stats.bindings,cache_check_stats.binding_mismatches,cache_check_stats.stencil,cache_check_stats.stencil_mismatches);
+        write_stats(line);cache_check_stats={};
+    }
+    if(capture_split.draws){
+        const double f=1000./capture_split.draws;
+        snprintf(line,sizeof(line),"capture split ms/draw | target %.4f | state %.4f | vertices %.4f | textures %.4f | %u draws\n",
+            capture_split.target*f,capture_split.state*f,capture_split.vertices*f,capture_split.textures*f,capture_split.draws);
+        write_stats(line);
+        if(capture_queries||other_queries){
+            snprintf(line,sizeof(line),"driver queries | per captured draw %.1f | outside capture %u\n",
+                double(capture_queries)/capture_split.draws,other_queries);
+            write_stats(line);
+            std::vector<std::pair<unsigned,unsigned>> top(outside_query_names.begin(),outside_query_names.end());
+            std::sort(top.begin(),top.end(),[](const auto& x,const auto& y){return x.second>y.second;});
+            std::string names="queries by name (8xxxxxxx = in capture) |";
+            for(size_t i=0;i<top.size()&&i<28;++i){char item[40];snprintf(item,sizeof(item)," %x:%u",top[i].first,top[i].second);names+=item;}
+            names+="\n";write_stats(names.c_str());
+            const auto& e=parameter_events;
+            snprintf(line,sizeof(line),"texture parameter cache | misses %u | engine restores %u | mod restores all %u / bound %u | frame clears %u | present clears %u | size %zu\n",
+                e.misses,e.engine_pop,e.own_pop_all,e.own_pop_erase,e.frame,e.present,parameter_cache.size());
+            write_stats(line);parameter_events={};
+            std::string masks="engine attribute pushes |";
+            for(const auto& m:engine_push_masks){char item[32];snprintf(item,sizeof(item)," %x:%u",m.first,m.second);masks+=item;}
+            masks+="\n";write_stats(masks.c_str());engine_push_masks.clear();
+            snprintf(line,sizeof(line),"fixed state | full reads %u | forgets %u | clear color %u | clear depth %u | depth range %u | line width %u | blend color %u\n",
+                fixed_full_reads,fixed_forgets[0],fixed_forgets[1],fixed_forgets[2],fixed_forgets[3],fixed_forgets[4],fixed_forgets[5]);
+            write_stats(line);fixed_full_reads=0;memset(fixed_forgets,0,sizeof(fixed_forgets));
+        }
+        outside_query_names.clear();
+        capture_split={};capture_queries=other_queries=0;
+    }
     capture_seconds=matching_seconds=parity_seconds=0;capture_count=matching_count=0;
     if(world_parity_times.count){
         const double factor=1000./world_parity_times.count;
@@ -2240,13 +2963,79 @@ static bool present_encounter(int w,int h,int lines){
 #ifdef GEO_AUTOTEST
 #include "test_capture.h"
 #endif
+#include "native_pace_guard.h"
+static NativePaceGuard pace_guard;
+// Settings the guard replaced in memory only. The INI keeps the user's choice.
+static struct PaceRestore {int fps_setting=0;bool wide=false,atlas=false,held=false;} pace_restore;
+static bool pace_original_selected(){
+    return !display_settings.fps_setting&&!display_settings.wide&&!display_settings.atlas;
+}
+static void pace_check(double time,double interval){
+    static int last_mode=-1;
+    const int mode=game_mode();
+    if(pace_restore.held&&!pace_original_selected()){
+        // The user picked new settings in F8. Keep them and watch again.
+        pace_restore.held=false;pace_guard.restart(time);
+        log("native pace guard: new settings selected, watching engine ticks again\n");
+    }
+    static const char* const scene_names[]={"","field","world map","battle"};
+    switch(pace_guard.scene(mode,time)){
+    case NativePaceGuard::Event::enter:{
+        // This kind of scene was too heavy earlier in the session.
+        pace_restore={display_settings.fps_setting,display_settings.wide,display_settings.atlas,true};
+        display_settings.select_fps(0);display_settings.wide=false;display_settings.atlas=false;
+        char line[160];snprintf(line,sizeof(line),"native pace guard: %s uses the original presentation; selected settings return in other scenes\n",scene_names[mode]);
+        log(line);can_present=false;last_mode=mode;return;
+    }
+    case NativePaceGuard::Event::leave:{
+        if(pace_restore.held){
+            display_settings.select_fps(pace_restore.fps_setting);
+            display_settings.wide=pace_restore.wide;display_settings.atlas=pace_restore.atlas;
+            pace_restore.held=false;
+        }
+        char line[160];snprintf(line,sizeof(line),"native pace guard: %s uses the selected settings again\n",scene_names[mode]);
+        log(line);can_present=false;last_mode=mode;return;
+    }
+    default:break;
+    }
+    const bool active=enabled&&!pace_original_selected();
+    const bool eligible=mode==last_mode&&!current.field_movie&&!retro_panel::is_open();
+    last_mode=mode;
+    const auto event=pace_guard.observe(mode,interval,time,active,eligible);
+    if(event==NativePaceGuard::Event::none)return;
+    char line[220];
+    if(event==NativePaceGuard::Event::probe){
+        pace_restore={display_settings.fps_setting,display_settings.wide,display_settings.atlas,true};
+        display_settings.select_fps(0);display_settings.wide=false;display_settings.atlas=false;
+        snprintf(line,sizeof(line),"native pace guard: %.0f%% of engine ticks late (%u ticks, mean %.1f ms, mode %d, FPS setting %d, wide %d); testing original presentation\n",
+                 100*pace_guard.late_share,pace_guard.measured_ticks,1000*pace_guard.measured_average,mode,pace_restore.fps_setting,pace_restore.wide);
+    }else if(event==NativePaceGuard::Event::suspend){
+        snprintf(line,sizeof(line),"native pace guard: engine on time without mod work (%.0f%% late); original FPS and 4:3 kept in this kind of scene, F8 selects again\n",
+                 100*pace_guard.late_share);
+    }else{
+        if(pace_restore.held){
+            display_settings.select_fps(pace_restore.fps_setting);
+            display_settings.wide=pace_restore.wide;display_settings.atlas=pace_restore.atlas;
+            pace_restore.held=false;
+        }
+        snprintf(line,sizeof(line),"native pace guard: engine still late without mod work (%.0f%% late); selected settings restored\n",
+                 100*pace_guard.late_share);
+    }
+    can_present=false;log(line);
+}
 static BOOL WINAPI swap_hook(HDC handle){
     if(inside||!wglGetCurrentContext()||(!loaded&&!initialize_gl())||
        GetCurrentThreadId()!=thread||wglGetCurrentContext()!=context)return real_swap(handle);
+    clear_foreign_errors("the frame end");
     if(!deck_renderer)track_display_refresh(handle,now());
     const bool direct_world=deck_renderer&&deck_world.active;
     const bool direct_complete=direct_world&&deck_world.scene&&deck_world.output;
     retro_panel::poll(WindowFromDC(handle),retro_ini_path.c_str(),display_settings.retro);
+    array_shadow.valid=false;forget_fixed_state();
+    if(!deck_renderer){
+        initialize_capture_observers();
+        const double time=now();pace_check(time,last_swap?time-last_swap:0);
+    }
 #ifdef GEO_AUTOTEST
     test_input_poll();
 #else
@@ -2401,7 +3190,9 @@ static BOOL WINAPI swap_hook(HDC handle){
             const bool field_samples=captured&&mode==1&&current.layout()==1&&!current.menu_edge&&!current.field_movie;
             const bool early_samples=pair&&(mode==2||(deck_fixed_rate()&&mode==3)||field_samples)&&
                 world_readback.available();
-            MatchPreparation pair_work(previous,current,early_samples&&deck_fixed_rate());
+            // The world map also prepares its correspondence on a worker on
+            // Windows while the endpoint samples are queued.
+            MatchPreparation pair_work(previous,current,early_samples&&(deck_fixed_rate()||(!deck_renderer&&mode==2)));
             bool queued_world=false;
             GLenum submit_error=GL_NO_ERROR;
             if(early_samples){
@@ -2661,6 +3452,7 @@ static bool present_during_wait(bool force_previous){
     // so extra swaps never become input to incremental game rendering.
     auto window=IdleBackbuffer::active;
     if(deck_needs_native_swap)return false;
+    clear_foreign_errors("a presentation inside a wait");
     const double started=now();
     // The engine timer can stay unsignaled throughout a scene handoff.
     // Stop replaying this pair when its last source tick has expired and
@@ -2688,6 +3480,13 @@ static bool present_during_wait(bool force_previous){
         throw;
     }
     if(!defer_restore)blit(backup.fbo,0,width,height,width,height,planes);
+    // Mod drawing can create, delete and set up textures of its own, and
+    // leaves client arrays and fixed state as the replay left them.
+    // Mod drawing sets sampling parameters on game textures in several
+    // places (replay, parity, scaling). Forget them all after it unless
+    // every one of those changes was followed.
+    if(!parameters_persist()){++parameter_events.present;parameter_cache.clear();}
+    forget_bindings();own_attrib_stack.clear();array_shadow.valid=false;forget_fixed_state();
     if(!swapped)return false;
     const double finished=now(),elapsed=finished-started;
     presentation_clock.measured_replay(elapsed);
@@ -2938,6 +3737,199 @@ static bool hook(HMODULE module,const char*dll,const char*function,void*replacem
             DWORD ignored;VirtualProtect(iat,sizeof(*iat),old,&ignored);return true;}}
     return false;
 }
+// Engine calls that change the cached fixed-function state. Each one
+// updates the cached copy the same way the driver updates its own state.
+#define FIXED_OBSERVER(name,params,args,update) \
+    static void (APIENTRY *real_fixed_##name)params=name; \
+    static void APIENTRY fixed_##name params{real_fixed_##name args;if(fixed_cache_valid){auto& f=fixed_cache;update}}
+static GLboolean* fixed_capability(GLenum cap){
+    auto& f=fixed_cache;
+    switch(cap){
+    case GL_DEPTH_TEST:return &f.depth;case GL_BLEND:return &f.blend;case GL_CULL_FACE:return &f.cull;
+    case GL_ALPHA_TEST:return &f.alpha;case GL_SCISSOR_TEST:return &f.scissor_on;case GL_COLOR_LOGIC_OP:return &f.logic_on;
+    case GL_POLYGON_OFFSET_FILL:return &f.offset_fill;case GL_FRAMEBUFFER_SRGB:return &f.srgb;
+    case GL_STENCIL_TEST:return &f.extra[0];case GL_FOG:return &f.extra[1];case GL_LIGHTING:return &f.extra[2];
+    case GL_TEXTURE_2D:{
+        const GLint active=tracked_active_texture();
+        const int unit=active-GL_TEXTURE0;
+        if(unit<0||unit>=4){fixed_cache_valid=false;return nullptr;}
+        return &f.texture[unit];
+    }
+    default:
+        if(cap>=GL_CLIP_PLANE0&&cap<GL_CLIP_PLANE0+6){fixed_cache_valid=false;return nullptr;}
+        return nullptr;
+    }
+}
+static float clamp_unit(float v){return v<0?0:v>1?1:v;}
+FIXED_OBSERVER(glEnable,(GLenum a),(a),if(auto* cap=fixed_capability(a))*cap=GL_TRUE;)
+FIXED_OBSERVER(glDisable,(GLenum a),(a),if(auto* cap=fixed_capability(a))*cap=GL_FALSE;)
+FIXED_OBSERVER(glFrontFace,(GLenum a),(a),f.front_face=GLint(a);)
+FIXED_OBSERVER(glShadeModel,(GLenum a),(a),f.shade=GLint(a);)
+FIXED_OBSERVER(glDepthFunc,(GLenum a),(a),f.depth_func=GLint(a);)
+FIXED_OBSERVER(glAlphaFunc,(GLenum a,GLclampf b),(a,b),f.alpha_func=GLint(a);f.alpha_ref=clamp_unit(b);)
+FIXED_OBSERVER(glClearColor,(GLclampf a,GLclampf b,GLclampf c,GLclampf d),(a,b,c,d),++fixed_forgets[1];fixed_cache_valid=false;(void)f;)
+FIXED_OBSERVER(glClearDepth,(GLclampd a),(a),++fixed_forgets[2];fixed_cache_valid=false;(void)f;)
+FIXED_OBSERVER(glPolygonMode,(GLenum a,GLenum b),(a,b),if(a==GL_FRONT_AND_BACK)f.polygon[0]=f.polygon[1]=GLint(b);else fixed_cache_valid=false;)
+FIXED_OBSERVER(glColorMask,(GLboolean a,GLboolean b,GLboolean c,GLboolean d),(a,b,c,d),f.mask[0]=a!=0;f.mask[1]=b!=0;f.mask[2]=c!=0;f.mask[3]=d!=0;)
+FIXED_OBSERVER(glDepthMask,(GLboolean a),(a),f.depth_mask=a!=0;)
+FIXED_OBSERVER(glDepthRange,(GLclampd a,GLclampd b),(a,b),++fixed_forgets[3];fixed_cache_valid=false;(void)f;)
+FIXED_OBSERVER(glLineWidth,(GLfloat a),(a),++fixed_forgets[4];fixed_cache_valid=false;(void)f;)
+FIXED_OBSERVER(glViewport,(GLint a,GLint b,GLsizei c,GLsizei d),(a,b,c,d),if(c>=0&&d>=0){f.viewport[0]=a;f.viewport[1]=b;f.viewport[2]=c;f.viewport[3]=d;}else fixed_cache_valid=false;)
+FIXED_OBSERVER(glScissor,(GLint a,GLint b,GLsizei c,GLsizei d),(a,b,c,d),if(c>=0&&d>=0){f.scissor[0]=a;f.scissor[1]=b;f.scissor[2]=c;f.scissor[3]=d;}else fixed_cache_valid=false;)
+// The engine's attribute restores: see pop_attrib_hook.
+static void (APIENTRY *real_fixed_glPopAttrib)()=glPopAttrib;
+// A restored transform group can change the matrix mode while the fixed
+// state itself is already unknown.
+static void APIENTRY fixed_pop_attrib_matrices(){
+    real_fixed_glPopAttrib();
+    if(!engine_pushes_observed)forget_fixed_state();
+}
+FIXED_OBSERVER(glBlendFunc,(GLenum a,GLenum b),(a,b),f.src_rgb=f.src_alpha=GLint(a);f.dst_rgb=f.dst_alpha=GLint(b);)
+FIXED_OBSERVER(glClearStencil,(GLint a),(a),fixed_cache_valid=false;(void)f;)
+#undef FIXED_OBSERVER
+static void (APIENTRY *real_stencil_func)(GLenum,GLint,GLuint)=glStencilFunc;
+static void (APIENTRY *real_stencil_op)(GLenum,GLenum,GLenum)=glStencilOp;
+static void (APIENTRY *real_stencil_mask)(GLuint)=glStencilMask;
+static void APIENTRY stencil_func_observer(GLenum func,GLint ref,GLuint mask){
+    real_stencil_func(func,ref,mask);
+    auto& c=stencil_cache;if(!c.known)return;
+    if(ref<0||ref>0xFF){c.known=false;return;}
+    for(auto& face:c.face){face[0]=GLint(func);face[1]=ref;face[2]=GLint(mask);}
+}
+static void APIENTRY stencil_op_observer(GLenum fail,GLenum depth_fail,GLenum pass){
+    real_stencil_op(fail,depth_fail,pass);
+    auto& c=stencil_cache;if(!c.known)return;
+    for(auto& face:c.face){face[3]=GLint(fail);face[4]=GLint(depth_fail);face[5]=GLint(pass);}
+}
+static void APIENTRY stencil_mask_observer(GLuint mask){
+    real_stencil_mask(mask);
+    auto& c=stencil_cache;if(!c.known)return;
+    for(auto& face:c.face)face[6]=GLint(mask);
+}
+// The engine pushes a few attribute groups around its own passes. A copy of
+// the followed state taken at the push lets the matching restore bring back
+// exactly the pushed groups; everything else stays as followed.
+struct EngineAttributes {GLbitfield mask=0;bool fixed=false,stencil=false;FixedRead state;GLint stencil_face[2][7];};
+static std::vector<EngineAttributes> engine_fixed_stack;
+static void restore_fixed_groups(const FixedRead& o,GLbitfield m){
+    auto& f=fixed_cache;
+#define KEEP(x) memcpy(&f.x,&o.x,sizeof(f.x));
+    if(m&GL_ENABLE_BIT){KEEP(clip)KEEP(depth)KEEP(blend)KEEP(cull)KEEP(alpha)KEEP(scissor_on)KEEP(logic_on)KEEP(offset_fill)KEEP(srgb)KEEP(texture)KEEP(extra)}
+    if(m&GL_SCISSOR_BIT){KEEP(scissor)KEEP(scissor_on)}
+    if(m&GL_VIEWPORT_BIT){KEEP(viewport)KEEP(depth_range)}
+    if(m&GL_DEPTH_BUFFER_BIT){KEEP(depth)KEEP(depth_func)KEEP(clear_depth)KEEP(depth_mask)}
+    if(m&GL_TEXTURE_BIT){KEEP(texture)KEEP(env)}
+    if(m&GL_COLOR_BUFFER_BIT){KEEP(alpha)KEEP(alpha_func)KEEP(alpha_ref)KEEP(blend)KEEP(src_rgb)KEEP(dst_rgb)KEEP(src_alpha)KEEP(dst_alpha)
+        KEEP(eq_rgb)KEEP(eq_alpha)KEEP(blend_color)KEEP(logic_on)KEEP(logic)KEEP(mask)KEEP(clear_color)KEEP(srgb)}
+    if(m&GL_STENCIL_BUFFER_BIT){f.extra[0]=o.extra[0];KEEP(clear_stencil)}
+    if(m&GL_POLYGON_BIT){KEEP(cull)KEEP(cull_face)KEEP(front_face)KEEP(polygon)KEEP(offset_factor)KEEP(offset_units)KEEP(offset_fill)}
+    if(m&GL_LINE_BIT){KEEP(line_width)}
+    if(m&GL_POINT_BIT){KEEP(point_size)}
+    if(m&GL_LIGHTING_BIT){KEEP(shade)f.extra[2]=o.extra[2];}
+    if(m&GL_FOG_BIT){f.extra[1]=o.extra[1];}
+    if(m&GL_TRANSFORM_BIT){KEEP(clip)}
+#undef KEEP
+}
+static void APIENTRY push_attrib_hook(GLbitfield mask){
+    real_push_attrib(mask);
+    pushed_attributes(engine_attrib_stack,mask);++engine_push_masks[mask];
+    EngineAttributes saved;saved.mask=mask;saved.fixed=fixed_cache_valid;
+    if(saved.fixed)saved.state=fixed_cache;
+    saved.stencil=stencil_cache.known;
+    if(saved.stencil)memcpy(saved.stencil_face,stencil_cache.face,sizeof(saved.stencil_face));
+    if(engine_fixed_stack.size()<64)engine_fixed_stack.push_back(saved);else engine_fixed_stack.clear();
+}
+static void APIENTRY pop_attrib_hook(){
+    ++parameter_events.engine_pop;
+    real_pop_attrib();
+    if(!engine_pushes_observed){parameter_cache.clear();forget_bindings();return;}
+    popped_attributes(engine_attrib_stack);
+    if(engine_fixed_stack.empty()){forget_fixed_state();return;}
+    const EngineAttributes saved=engine_fixed_stack.back();engine_fixed_stack.pop_back();
+    const GLbitfield m=saved.mask;
+    if(fixed_cache_valid&&saved.fixed)restore_fixed_groups(saved.state,m);
+    else fixed_cache_valid=false;
+    if(m&GL_STENCIL_BUFFER_BIT){
+        stencil_cache.known=saved.stencil;
+        if(saved.stencil)memcpy(stencil_cache.face,saved.stencil_face,sizeof(saved.stencil_face));
+    }
+    // The transform group restores the matrix mode; the texture group the
+    // active unit, which popped_attributes already set.
+    if(m&GL_TRANSFORM_BIT)matrix_cache.mode_known=false;
+}
+static float* current_matrix(){
+    auto& mc=matrix_cache;
+    if(!mc.mode_known){mc.model=mc.projection=mc.texture=false;return nullptr;}
+    if(mc.mode==GL_MODELVIEW){mc.model=true;return mc.m;}
+    if(mc.mode==GL_PROJECTION){mc.projection=true;return mc.p;}
+    if(mc.mode==GL_TEXTURE)mc.texture=false;
+    return nullptr;
+}
+static void forget_current_matrix(){
+    auto& mc=matrix_cache;
+    if(!mc.mode_known)mc.model=mc.projection=mc.texture=false;
+    else if(mc.mode==GL_MODELVIEW)mc.model=false;
+    else if(mc.mode==GL_PROJECTION)mc.projection=false;
+    else if(mc.mode==GL_TEXTURE)mc.texture=false;
+}
+static void (APIENTRY *real_matrix_mode)(GLenum)=glMatrixMode;
+static void (APIENTRY *real_load_matrix)(const GLfloat*)=glLoadMatrixf;
+static void (APIENTRY *real_load_identity)()=glLoadIdentity;
+static void (APIENTRY *real_ortho)(GLdouble,GLdouble,GLdouble,GLdouble,GLdouble,GLdouble)=glOrtho;
+static void (APIENTRY *real_pop_matrix)()=glPopMatrix;
+static void APIENTRY matrix_mode_observer(GLenum mode){
+    real_matrix_mode(mode);
+    if(mode==GL_MODELVIEW||mode==GL_PROJECTION||mode==GL_TEXTURE){matrix_cache.mode=GLint(mode);matrix_cache.mode_known=true;}
+    else forget_fixed_state();
+}
+static void APIENTRY load_matrix_observer(const GLfloat* m){
+    real_load_matrix(m);
+    if(float* target=current_matrix())memcpy(target,m,16*sizeof(float));
+}
+static void APIENTRY load_identity_observer(){
+    real_load_identity();
+    if(float* target=current_matrix()){memset(target,0,16*sizeof(float));target[0]=target[5]=target[10]=target[15]=1;}
+}
+static void APIENTRY ortho_observer(GLdouble a,GLdouble b,GLdouble c,GLdouble d,GLdouble e,GLdouble f){
+    real_ortho(a,b,c,d,e,f);forget_current_matrix();
+}
+static void APIENTRY pop_matrix_observer(){
+    real_pop_matrix();forget_current_matrix();
+}
+static bool install_fixed_observers(){
+#define FIXED_HOOK(name) hook(engine,"OPENGL32.dll",#name,(void*)fixed_##name,(void**)&real_fixed_##name)
+    return FIXED_HOOK(glEnable)&&FIXED_HOOK(glDisable)&&FIXED_HOOK(glFrontFace)&&FIXED_HOOK(glShadeModel)&&
+        FIXED_HOOK(glDepthFunc)&&FIXED_HOOK(glAlphaFunc)&&FIXED_HOOK(glClearColor)&&FIXED_HOOK(glClearDepth)&&
+        FIXED_HOOK(glPolygonMode)&&FIXED_HOOK(glColorMask)&&FIXED_HOOK(glDepthMask)&&FIXED_HOOK(glDepthRange)&&
+        FIXED_HOOK(glLineWidth)&&FIXED_HOOK(glViewport)&&FIXED_HOOK(glScissor)&&hook(engine,"OPENGL32.dll","glPopAttrib",(void*)fixed_pop_attrib_matrices,(void**)&real_fixed_glPopAttrib)&&
+        FIXED_HOOK(glBlendFunc)&&
+        hook(engine,"OPENGL32.dll","glMatrixMode",(void*)matrix_mode_observer,(void**)&real_matrix_mode)&&
+        hook(engine,"OPENGL32.dll","glLoadMatrixf",(void*)load_matrix_observer,(void**)&real_load_matrix)&&
+        hook(engine,"OPENGL32.dll","glLoadIdentity",(void*)load_identity_observer,(void**)&real_load_identity)&&
+        hook(engine,"OPENGL32.dll","glOrtho",(void*)ortho_observer,(void**)&real_ortho)&&
+        hook(engine,"OPENGL32.dll","glPopMatrix",(void*)pop_matrix_observer,(void**)&real_pop_matrix);
+#undef FIXED_HOOK
+}
+static bool own_texture_names_observed(){
+    HMODULE self=nullptr;
+    if(!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)&own_gen_textures_hook,&self))return false;
+    return hook(self,"OPENGL32.dll","glGenTextures",(void*)own_gen_textures_hook,(void**)&own_gen_textures)&&
+        hook(self,"OPENGL32.dll","glDeleteTextures",(void*)own_delete_textures_hook,(void**)&own_delete_textures);
+}
+// Every texture bind, parameter set and attribute restore of the mod itself.
+static bool own_texture_state_observed(){
+    HMODULE self=nullptr;
+    if(!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)&own_bind_texture_hook,&self))return false;
+    bool ok=hook(self,"OPENGL32.dll","glBindTexture",(void*)own_bind_texture_hook,(void**)&own_bind_texture)&&
+        hook(self,"OPENGL32.dll","glTexParameteri",(void*)own_tex_parameteri_hook,(void**)&own_tex_parameteri)&&
+        hook(self,"OPENGL32.dll","glTexParameterf",(void*)own_tex_parameterf_hook,(void**)&own_tex_parameterf)&&
+        hook(self,"OPENGL32.dll","glTexParameterfv",(void*)own_tex_parameterfv_hook,(void**)&own_tex_parameterfv)&&
+        hook(self,"OPENGL32.dll","glPushAttrib",(void*)own_push_attrib_hook,(void**)&own_push_attrib)&&
+        hook(self,"OPENGL32.dll","glPopAttrib",(void*)own_pop_attrib_hook,(void**)&own_pop_attrib);
+    // Not every build imports the integer vector form.
+    hook(self,"OPENGL32.dll","glTexParameteriv",(void*)own_tex_parameteriv_hook,(void**)&own_tex_parameteriv);
+    return ok;
+}
 #include "steam_license.h"
 static DWORD WINAPI initialize(void* module){
     char path[MAX_PATH];GetModuleFileNameA(NULL,path,MAX_PATH);char*leaf=strrchr(path,'\\');if(!leaf||_stricmp(leaf+1,"FFVIII.exe"))return 0;
@@ -2995,6 +3987,32 @@ static DWORD WINAPI initialize(void* module){
     if(display_settings.retro.active())log(display_settings.retro.mode==2?"Retro CRT filter enabled\n":"Retro pixel filter enabled\n");
 
     diagnostic_trace=GetFileAttributesA("FF8_geometry_trace.enabled")!=INVALID_FILE_ATTRIBUTES;
+    slow_capture_test=GetFileAttributesA("FF8_geometry_slow_capture.enabled")!=INVALID_FILE_ATTRIBUTES;
+    if(slow_capture_test)log("diagnostic slow capture enabled: 0.5 ms per captured draw\n");
+    cache_check=GetFileAttributesA("FF8_geometry_cache_check.enabled")!=INVALID_FILE_ATTRIBUTES;
+    capture_cache_off=GetFileAttributesA("FF8_geometry_no_capture_cache.enabled")!=INVALID_FILE_ATTRIBUTES;
+    if(cache_check)log("diagnostic cache check enabled\n");
+    foreign_error_test=GetFileAttributesA("FF8_geometry_foreign_error.enabled")!=INVALID_FILE_ATTRIBUTES;
+    if(foreign_error_test)log("diagnostic foreign GL error at every game draw\n");
+    const bool query_count=GetFileAttributesA("FF8_geometry_query_count.enabled")!=INVALID_FILE_ATTRIBUTES;
+    slow_query_test=GetFileAttributesA("FF8_geometry_slow_queries.enabled")!=INVALID_FILE_ATTRIBUTES;
+    if(query_count||slow_query_test){
+        HMODULE self=nullptr;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)&diagnostic_query,&self);
+        const bool counted=self&&hook(self,"OPENGL32.dll","glGetIntegerv",(void*)diagnostic_get_integerv,(void**)&real_get_integerv)&&
+            hook(self,"OPENGL32.dll","glGetFloatv",(void*)diagnostic_get_floatv,(void**)&real_get_floatv)&&
+            hook(self,"OPENGL32.dll","glGetBooleanv",(void*)diagnostic_get_booleanv,(void**)&real_get_booleanv)&&
+            hook(self,"OPENGL32.dll","glIsEnabled",(void*)diagnostic_is_enabled,(void**)&real_is_enabled)&&
+            hook(self,"OPENGL32.dll","glGetPointerv",(void*)diagnostic_get_pointerv,(void**)&real_get_pointerv)&&
+            hook(self,"OPENGL32.dll","glGetTexParameteriv",(void*)diagnostic_get_tex_parameteriv,(void**)&real_get_tex_parameteriv);
+        if(slow_query_test){
+            // The marker may hold the delay in microseconds.
+            if(FILE* f=fopen("FF8_geometry_slow_queries.enabled","rb")){int us=0;if(fscanf(f,"%d",&us)==1&&us>0&&us<1000)slow_query_seconds=us*1e-6;fclose(f);}
+        }
+        char described[96];snprintf(described,sizeof(described),"diagnostic slow driver queries: %.3f ms each\n",slow_query_seconds*1000);
+        log(!counted?"diagnostic query count unavailable\n":slow_query_test?described:"diagnostic query count enabled\n");
+        if(!counted)slow_query_test=false;
+    }
     if(deck_renderer)
         deck_output_diagnostics=GetFileAttributesA("FF8_geometry_output_probe.enabled")!=INVALID_FILE_ATTRIBUTES;
     accessibility_test=GetFileAttributesA("FF8_geometry_test_input.enabled")!=INVALID_FILE_ATTRIBUTES;
@@ -3032,6 +4050,44 @@ static DWORD WINAPI initialize(void* module){
         demand(hook(engine,"OPENGL32.dll","glTexSubImage2D",(void*)tex_subimage_hook,(void**)&real_tex_subimage),"texture update import missing");
         demand(hook(engine,"OPENGL32.dll","glCopyTexImage2D",(void*)copy_tex_hook,(void**)&real_copy_tex),"texture copy import missing");
         demand(hook(engine,"OPENGL32.dll","glDeleteTextures",(void*)delete_textures_hook,(void**)&real_delete_textures),"texture delete import missing");
+        if(!deck_renderer){
+            // Without both observers the parameter cache must stay off.
+            const bool parameters=hook(engine,"OPENGL32.dll","glTexParameteri",(void*)tex_parameteri_hook,(void**)&real_tex_parameteri)&&
+                hook(engine,"OPENGL32.dll","glPopAttrib",(void*)pop_attrib_hook,(void**)&real_pop_attrib)&&
+                hook(engine,"OPENGL32.dll","glBindTexture",(void*)bind_texture_hook,(void**)&real_bind_texture)&&
+                hook(engine,"OPENGL32.dll","glGenTextures",(void*)gen_textures_hook,(void**)&real_gen_textures)&&
+                own_texture_names_observed();
+            parameter_cache_enabled=parameters&&!capture_cache_off;
+            // Other parameter forms, where the engine imports them.
+            hook(engine,"OPENGL32.dll","glTexParameterf",(void*)tex_parameterf_hook,(void**)&real_tex_parameterf);
+            hook(engine,"OPENGL32.dll","glTexParameterfv",(void*)tex_parameterfv_hook,(void**)&real_tex_parameterfv);
+            hook(engine,"OPENGL32.dll","glTexParameteriv",(void*)tex_parameteriv_hook,(void**)&real_tex_parameteriv);
+            own_texture_state=own_texture_state_observed();
+            engine_pushes_observed=hook(engine,"OPENGL32.dll","glPushAttrib",(void*)push_attrib_hook,(void**)&real_push_attrib);
+            binding_tracking=parameters&&own_texture_state&&!capture_cache_off;
+            // The engine reaches stencil state only through what it imports
+            // and the GLEW separate entries: observe each import it has.
+            const char* stencil_imports="";
+            if(hook(engine,"OPENGL32.dll","glStencilFunc",(void*)stencil_func_observer,(void**)&real_stencil_func))stencil_imports="func";
+            if(hook(engine,"OPENGL32.dll","glStencilOp",(void*)stencil_op_observer,(void**)&real_stencil_op))log("stencil op import observed\n");
+            if(hook(engine,"OPENGL32.dll","glStencilMask",(void*)stencil_mask_observer,(void**)&real_stencil_mask))log("stencil mask import observed\n");
+            if(hook(engine,"OPENGL32.dll","glClearStencil",(void*)fixed_glClearStencil,(void**)&real_fixed_glClearStencil))log("stencil clear import observed\n");
+            if(*stencil_imports)log("stencil func import observed\n");
+            stencil_cache_enabled=!capture_cache_off;
+            char tracking[128];snprintf(tracking,sizeof(tracking),"texture binding tracking %d | own texture state %d | engine attribute pushes %d | stencil cache %d\n",
+                int(binding_tracking),int(own_texture_state),int(engine_pushes_observed),int(stencil_cache_enabled));log(tracking);
+            const bool arrays=hook(engine,"OPENGL32.dll","glVertexPointer",(void*)vertex_pointer_hook,(void**)&real_vertex_pointer)&&
+                hook(engine,"OPENGL32.dll","glColorPointer",(void*)color_pointer_hook,(void**)&real_color_pointer)&&
+                hook(engine,"OPENGL32.dll","glTexCoordPointer",(void*)texcoord_pointer_hook,(void**)&real_texcoord_pointer)&&
+                hook(engine,"OPENGL32.dll","glEnableClientState",(void*)enable_client_state_hook,(void**)&real_enable_client_state);
+            array_shadow_enabled=arrays&&!capture_cache_off;
+            log(array_shadow_enabled?"client array observer enabled\n":"client array observer unavailable\n");
+            // Install last so each observer sees the engine call before
+            // any earlier hook forwards it.
+            fixed_cache_enabled=install_fixed_observers()&&!capture_cache_off;
+            log(fixed_cache_enabled?"fixed state cache enabled\n":"fixed state cache unavailable\n");
+            log(parameters?"texture parameter cache enabled\n":"texture parameter cache unavailable\n");
+        }
         hook(engine,"XINPUT9_1_0.dll","XInputGetState",(void*)retro_panel::game_pad,(void**)&retro_panel::game_read);
         hook(engine,"OPENGL32.dll","wglDeleteContext",(void*)delete_context_hook,(void**)&real_delete_context);
             demand(hook(engine,"KERNEL32.dll","GetProcAddress",(void*)get_proc_address_hook,(void**)&real_get_proc_address),"context lifecycle resolver missing");

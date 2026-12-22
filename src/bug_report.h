@@ -9,7 +9,8 @@ static std::string snapshot(const char* path){
     if(!file||_fseeki64(file.get(),0,SEEK_END))return {};
     const auto size=_ftelli64(file.get());
     if(size<=0||_fseeki64(file.get(),0,SEEK_SET))return {};
-    constexpr size_t limit=48*1024, header=2048;
+    // The header also keeps the graphics driver and the first GL errors.
+    constexpr size_t limit=48*1024, header=8*1024;
     std::string data(static_cast<size_t>(std::min<__int64>(limit,size)),'\0');
     if(size<=limit)data.resize(fread(data.data(),1,data.size(),file.get()));
     else{
