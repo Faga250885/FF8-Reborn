@@ -225,7 +225,12 @@ struct PairCorrespondence {
     }
 };
 #include "field_match_preparation.h"
+// Seconds spent in each matching stage since the last statistics block.
+static double match_stage_seconds[7]={},match_take_seconds=0;
+static unsigned match_prepared_frames=0;
 static void match_frames(int mode=-1,MatchPreparation* early=nullptr){
+    double stage_mark=now();
+    auto stage=[&](int k){const double t=now();match_stage_seconds[k]+=t-stage_mark;stage_mark=t;};
     current.camera_cut=mode==3&&battle_shot_changed(previous.bones,current.bones);
 #ifdef GEO_PROFILE
     double mark=now();auto mark_stage=[&](const char*name){double t=now();printf("%s %.3f ms\n",name,(t-mark)*1000);mark=t;};
@@ -236,8 +241,11 @@ static void match_frames(int mode=-1,MatchPreparation* early=nullptr){
         op.prior_colors.resize(op.vertices.size());op.color_valid.assign(op.vertices.size(),0);op.actor_mid.clear();op.front_face.clear();op.depth_bias.clear();}
     // Joining first also keeps presentation checkpoints from swapping the
     // Frame objects while the worker is reading their immutable endpoints.
+    const double taking=now();
     auto input=early?early->take(correspondence):nullptr;
+    match_take_seconds+=now()-taking;
     const bool prepared=bool(input);
+    match_prepared_frames+=prepared;
     auto* early_topology=prepared?early->points():nullptr;
     if(!reusable||!previous.match_input){
         auto prior=std::make_shared<MatchInput>(previous);
@@ -256,6 +264,7 @@ static void match_frames(int mode=-1,MatchPreparation* early=nullptr){
     camera_motion=correspondence.camera;
     current.world_camera_projection=mode==2&&camera_motion.valid;
     if(matching_checkpoint)matching_checkpoint();
+    stage(0);
 #ifdef GEO_PROFILE
     mark_stage("material and camera correspondence");
 #endif
@@ -275,6 +284,7 @@ static void match_frames(int mode=-1,MatchPreparation* early=nullptr){
             if(!projected||(p[3]>0&&p[3]<.1f)){
                 memcpy(op.prior_colors[tri.start+v].data(),before.vertices[prior.start+v].c,4*sizeof(float));op.color_valid[tri.start+v]=1;}}
     }
+    stage(1);
 #ifdef GEO_PROFILE
     mark_stage("assign positions");
 #endif
@@ -282,6 +292,7 @@ static void match_frames(int mode=-1,MatchPreparation* early=nullptr){
     classify_native_draws(mode);
     if(mode!=2)anchor_vertex_topology(old,cur,mode==1&&previous.started,early_topology?early_topology:&field_job);else topology_anchors=topology_corrected=topology_partial=0;
     if(matching_checkpoint)matching_checkpoint();
+    stage(2);
 #ifdef GEO_PROFILE
     mark_stage("vertex topology");
 #endif
@@ -297,6 +308,7 @@ static void match_frames(int mode=-1,MatchPreparation* early=nullptr){
         if(battle_visibility_enabled){mark_battle_front_faces();retain_battle_outgoing(old,cur,forward_surface,held);}
     }
     if(mode==3&&battle_depth_enabled)prepare_triangle_depth(old,cur);
+    stage(3);
 #ifdef GEO_PROFILE
     mark_stage("coherence");
 #endif
@@ -329,6 +341,7 @@ static void match_frames(int mode=-1,MatchPreparation* early=nullptr){
                 if(point.valid&&found->second.valid)for(int k=0;k<4;k++)if(fabs(point.prior[k]-found->second.prior[k])>(k==3?1e-7:1e-3))invalid[root(i)]=true;}
         }
     }
+    stage(4);
     incoherent_draws=0;for(unsigned i=0;i<cur.size();i++)if(invalid[root(i)]){auto&op=current.ops[cur[i].op];
         if(projected_geometry(op))continue;
         if(cur[i].prior>=0)incoherent_draws++;for(unsigned v=0;v<3;v++)op.motion_valid[cur[i].start+v]=0;}
@@ -347,6 +360,7 @@ static void match_frames(int mode=-1,MatchPreparation* early=nullptr){
         }
     }
 #endif
+    stage(5);
     if(mode==2){
         world_actor::prepare();
         if(!world_actor::link_count)world_actor::mesh::recover();
@@ -380,4 +394,5 @@ static void match_frames(int mode=-1,MatchPreparation* early=nullptr){
         current.border_repair=scene_edge_repair(current,outgoing_draws);
         if(deck_renderer)current.camera_cut=current.border_repair.needed();
     }
+    stage(6);
 }
