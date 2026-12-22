@@ -24,12 +24,14 @@ template<class Fn> static bool observe(size_t rva,Fn expected,Fn callback,Fn& or
 static PFNGLBINDFRAMEBUFFERPROC original_bind;
 static PFNGLDELETEFRAMEBUFFERSPROC original_delete;
 static bool installed=false;
-static void binding_changed(GLenum target){
-    if(target==GL_FRAMEBUFFER||target==GL_DRAW_FRAMEBUFFER)cached_target=-1;
+// Windows keeps the bound id; the Deck forgets it and asks the driver.
+static bool assign_on_bind=false;
+static void binding_changed(GLenum target,GLuint id){
+    if(target==GL_FRAMEBUFFER||target==GL_DRAW_FRAMEBUFFER)cached_target=assign_on_bind?GLint(id):-1;
 }
 static void APIENTRY bind(GLenum target,GLuint id){
     original_bind(target,id);
-    binding_changed(target);
+    binding_changed(target,id);
 }
 static void APIENTRY erase(GLsizei count,const GLuint* ids){
     original_delete(count,ids);

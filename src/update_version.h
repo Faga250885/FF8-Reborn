@@ -5,7 +5,7 @@ namespace update_version {
 constexpr char channel[]="deck", tag[]="v1.4.0-deck.32";
 constexpr unsigned build=1040032;
 #else
-constexpr char channel[]="windows", tag[]="v1.4.34";
-constexpr unsigned build=1043400;
+constexpr char channel[]="windows", tag[]="v1.4.35";
+constexpr unsigned build=1043500;
 #endif
 }

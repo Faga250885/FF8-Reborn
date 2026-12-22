@@ -6,12 +6,17 @@ struct RasterExtra {
     GLint fog_mode=GL_EXP,fog_source=GL_FRAGMENT_DEPTH;
     GLfloat fog_params[3]={1,0,1},fog_color[4]={};
 };
-static void read_extra(RasterExtra& e,bool stencil_clear){
-    e.stencil=glIsEnabled(GL_STENCIL_TEST);e.fog=glIsEnabled(GL_FOG);e.lighting=glIsEnabled(GL_LIGHTING);
+static const GLenum stencil_keys[2][7]={{GL_STENCIL_FUNC,GL_STENCIL_REF,GL_STENCIL_VALUE_MASK,GL_STENCIL_FAIL,GL_STENCIL_PASS_DEPTH_FAIL,GL_STENCIL_PASS_DEPTH_PASS,GL_STENCIL_WRITEMASK},
+  {GL_STENCIL_BACK_FUNC,GL_STENCIL_BACK_REF,GL_STENCIL_BACK_VALUE_MASK,GL_STENCIL_BACK_FAIL,GL_STENCIL_BACK_PASS_DEPTH_FAIL,GL_STENCIL_BACK_PASS_DEPTH_PASS,GL_STENCIL_BACK_WRITEMASK}};
+// known: stencil, fog and lighting enables already observed by the caller.
+// faces: both stencil faces already followed by the caller.
+static void read_extra(RasterExtra& e,bool stencil_clear,const GLboolean* known=nullptr,const GLint (*faces)[7]=nullptr){
+    if(known){e.stencil=known[0];e.fog=known[1];e.lighting=known[2];}
+    else{e.stencil=glIsEnabled(GL_STENCIL_TEST);e.fog=glIsEnabled(GL_FOG);e.lighting=glIsEnabled(GL_LIGHTING);}
     e.mask_known=e.stencil||stencil_clear;
-    const GLenum keys[2][7]={{GL_STENCIL_FUNC,GL_STENCIL_REF,GL_STENCIL_VALUE_MASK,GL_STENCIL_FAIL,GL_STENCIL_PASS_DEPTH_FAIL,GL_STENCIL_PASS_DEPTH_PASS,GL_STENCIL_WRITEMASK},
-      {GL_STENCIL_BACK_FUNC,GL_STENCIL_BACK_REF,GL_STENCIL_BACK_VALUE_MASK,GL_STENCIL_BACK_FAIL,GL_STENCIL_BACK_PASS_DEPTH_FAIL,GL_STENCIL_BACK_PASS_DEPTH_PASS,GL_STENCIL_BACK_WRITEMASK}};
-    if(e.mask_known)for(int j=0;j<2;j++)for(int k=e.stencil?0:6;k<7;k++)glGetIntegerv(keys[j][k],&e.face[j][k]);
+    if(e.mask_known)for(int j=0;j<2;j++)for(int k=e.stencil?0:6;k<7;k++){
+        if(faces)e.face[j][k]=faces[j][k];else glGetIntegerv(stencil_keys[j][k],&e.face[j][k]);
+    }
     if(e.fog){glGetIntegerv(GL_FOG_MODE,&e.fog_mode);glGetIntegerv(GL_FOG_COORDINATE_SOURCE,&e.fog_source);
         glGetFloatv(GL_FOG_DENSITY,e.fog_params);glGetFloatv(GL_FOG_START,e.fog_params+1);glGetFloatv(GL_FOG_END,e.fog_params+2);glGetFloatv(GL_FOG_COLOR,e.fog_color);}
 }
