@@ -8,6 +8,7 @@
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
+#include <map>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -32,7 +33,7 @@
 // Geometry replay, never optical flow. All GL work stays on the game's thread.
 // Unsupported frames stay native. Replay must pass an image parity test first.
 namespace geo {
-#ifdef GEO_STEAM_DECK
+#if defined(GEO_STEAM_DECK)||defined(GEO_DIRECT_RENDERER)
 static constexpr bool deck_renderer=true;
 #else
 static constexpr bool deck_renderer=false;
@@ -66,11 +67,19 @@ static bool loaded=false,inside=false,enabled=true,can_present=false,accessibili
 #include "retro_settings.h"
 #include "controller_bindings.h"
 struct DisplaySettings {
+    // Stored by earlier versions for "follow the display".
     static constexpr int auto_fps=-1;
-    static constexpr int frame_rates[]={0,30,60,90,120,auto_fps};
-    static constexpr int frame_rate_count=deck_renderer?3:int(std::size(frame_rates));
-    int fps=deck_renderer?0:60;
-    int fps_setting=deck_renderer?0:auto_fps;
+    static constexpr int frame_rates[]={0,60};
+    static constexpr int frame_rate_count=int(std::size(frame_rates));
+    // fps_setting is the menu's choice: 0 (the game's own cadence) or 60. With 60 the engine
+    // itself runs at 60 (engine_rate.h) and fps stays 0: no frame is made up in between. Only
+    // where the engine route does not exist (the Japanese build) does fps carry the 60, and the
+    // older in-between frames stand in.
+    int fps=0;
+    int fps_setting=60;
+    bool engine=false;
+    bool engine_ready=false;
+    void (*engine_select)(bool)=nullptr;
     int monitor_target=60;
     int fps_counter=0;
     static constexpr int min_menu_scale=70, max_menu_scale=150, menu_scale_step=10;
@@ -81,17 +90,12 @@ struct DisplaySettings {
     bool wide=true,atlas=true,field_sides=true;
     RetroSettings retro;
     void select_fps(int setting){
-        fps_setting=setting;
-        fps=setting==auto_fps?monitor_target:setting;
+        fps_setting=setting?60:0;
+        engine=fps_setting&&engine_ready;
+        fps=fps_setting&&!engine_ready?60:0;
+        if(engine_select)engine_select(engine);
     }
-    void monitor_refresh(unsigned hz){
-        // Integer refresh reports can round 59.94, 89.9 and 119.88 Hz down.
-        if(hz>=119)monitor_target=120;
-        else if(hz>=89)monitor_target=90;
-        else if(hz>=59||hz<=1)monitor_target=60;
-        else monitor_target=30;
-        if(fps_setting==auto_fps)fps=monitor_target;
-    }
+    void monitor_refresh(unsigned hz){monitor_target=hz>=119?120:hz>=89?90:hz>=59||hz<=1?60:30;}
     void load(const wchar_t* path);
 } static display_settings;
 static bool deck_fixed_rate(){return deck_renderer&&(display_settings.fps==30||display_settings.fps==60);}
@@ -101,16 +105,11 @@ static bool deck_recovery_scene(int mode){
 static std::wstring retro_ini_path;
 #include "retro_panel.h"
 void DisplaySettings::load(const wchar_t* path){
-    const int value=GetPrivateProfileIntW(L"Display",L"FPS",auto_fps,path);
-    if(deck_renderer){
-        const bool legacy=value==90||value==120;
-        select_fps(value==60?60:(value==30||legacy?30:0));
-        if(legacy)retro_panel::persist(path,retro,0,-1,retro_panel::FPS,30);
-    }else{
-        const auto end=std::end(frame_rates);
-        select_fps(std::find(std::begin(frame_rates),end,value)==end?auto_fps:value);
-        if(value==-2)retro_panel::persist(path,retro,0,-1,retro_panel::FPS,auto_fps);
-    }
+    // Earlier versions stored 30, 90, 120 or -1 (follow the display); all of them asked for more
+    // than the game's own cadence.
+    const int value=GetPrivateProfileIntW(L"Display",L"FPS",60,path);
+    select_fps(value?60:0);
+    if(value&&value!=60)retro_panel::persist(path,retro,0,-1,retro_panel::FPS,60);
     wide=GetPrivateProfileIntW(L"Display",L"Wide",1,path)!=0;
     atlas=GetPrivateProfileIntW(L"Display",L"Atlas",1,path)!=0;
     field_sides=GetPrivateProfileIntW(L"Display",L"FieldSides",1,path)!=0;
@@ -149,6 +148,8 @@ static unsigned sources=0,outputs=0,parity_ok=0,parity_fail=0,moving_draws=0;
 static unsigned incoherent_draws=0;
 static unsigned matched_candidates=0,singular_rejects=0;
 static double replay_seconds=0,presentation_seconds=0;static unsigned replay_count=0,presentation_count=0;
+// Time spent inside the system's own swap, where vertical sync waits for the screen.
+static double real_swap_seconds=0;
 static double capture_seconds=0,matching_seconds=0,parity_seconds=0;static unsigned capture_count=0,matching_count=0;
 static unsigned waits=0;
 static HANDLE output_timer=nullptr;
@@ -1288,6 +1289,10 @@ static void fail_frame(const char*s){static char last[200]="";if(building.valid&
 static int game_mode();
 // Fields and world travel already advance at 30 Hz. Their original endpoint
 // also keeps every NPC, animated tile and HUD layer on the same engine tick.
+// A battle the engine draws four times per tick is composed from its captured draws, in 4:3 as
+// well: only one of the four pictures the game makes carries its menus and numbers. Decided at
+// each swap for the frame that follows, so a frame is captured whole or not at all.
+static bool engine_battle_capture=false;
 static bool native_rate_for_mode(int mode){
     return !display_settings.fps||(deck_renderer&&display_settings.fps==30&&mode!=3);
 }
@@ -1305,7 +1310,7 @@ static bool deck_pooled_capture(){
 }
 static bool native_deck_frame(){
     if(!deck_renderer||display_settings.wide)return false;
-    if(!display_settings.fps)return true;
+    if(!display_settings.fps)return !engine_battle_capture;
     if(display_settings.fps!=30)return false;
     return !deck_battle_capture();
 }
@@ -1315,7 +1320,7 @@ static thread_local CaptureRegions capture_regions;
 static GLbitfield discarded_seed_planes(const Frame&,const Frame&,const Op&,const Target&);
 static bool capture_start(Op* clear=nullptr) {
     if(inside)return false;
-    if(!display_settings.fps&&!display_settings.wide&&(deck_renderer||!display_settings.atlas))return false;
+    if(!display_settings.fps&&!display_settings.wide&&!engine_battle_capture&&(deck_renderer||!display_settings.atlas))return false;
     const auto active_context=wglGetCurrentContext();if(!active_context)return false;
     if(!loaded&&!initialize_gl())return false;
     if(GetCurrentThreadId()!=thread||active_context!=context)return false;
@@ -1323,6 +1328,7 @@ static bool capture_start(Op* clear=nullptr) {
     if(!building.started){RECT r{};demand(GetClientRect(WindowFromDC(dc),&r),"no drawable");
         building.w=r.right;building.h=r.bottom;demand(r.right>0&&r.bottom>0&&r.right<=8192&&r.bottom<=8192,"drawable extent unsupported");
         if(deck_battle_capture()){capture_regions={};world_bindings::begin_frame();}
+        if(engine_battle_capture)capture_regions={};
         else if(!deck_renderer){world_bindings::begin_frame();glew_state::intact();if(!parameters_persist()){++parameter_events.frame;parameter_cache.clear();}forget_bindings();forget_fixed_state();}
         building.started=true;}
     GLint fbo=0;
@@ -1648,7 +1654,9 @@ static void record_draw(GLenum mode,GLsizei count,GLenum type,const void*indices
     unsigned inputs=127;Op op;op.mode=mode;op.target=capture_target;op.state=get_state(&op.raster,false,&inputs,compact_draw);
     split(capture_split.state);
     if(pooled)draw_storage.take(op,count);
-    read_draw_vertices(op,inputs,count,type,indices,battle?&capture_regions:nullptr);
+    // An effect can come as more than a thousand draws in one frame: the memory each one reads is
+    // asked about once per frame, not once per draw.
+    read_draw_vertices(op,inputs,count,type,indices,battle||engine_battle_capture?&capture_regions:nullptr);
     split(capture_split.vertices);
     bool used_texture[4]={};
     for(int j=0;j<4;j++)used_texture[j]=!op.state.program&&op.state.texture[j].enabled;
@@ -1835,6 +1843,63 @@ struct EncounterReplay {
     const Surface* start;
     int lines;
 };
+static int battle_phase_seen=0;
+static std::vector<std::string> ring_notes;static std::string ring_world_note;
+static std::vector<Op> battle_layer_ahead,battle_layer_behind;static size_t battle_layer_first=0,battle_layer_last=0;
+// A battle tick the engine presents without drawing a scene (the black second while a battle
+// loads): the same picture is shown again on the display's other three frames.
+static Surface idle_copy;static HDC idle_dc=nullptr;static bool idle_frame=false,idle_valid=false;static unsigned idle_repeats=0;
+static bool repeat_idle_frame(){
+    if(!idle_valid||!idle_dc||!idle_copy.fbo)return false;
+    blit(idle_copy.fbo,0,idle_copy.w,idle_copy.h,idle_copy.w,idle_copy.h,GL_COLOR_BUFFER_BIT);
+    const BOOL shown=real_swap(idle_dc);
+    if(shown&&display_settings.fps_counter)fps_counter::presented(now());
+    ++idle_repeats;
+    return shown!=FALSE;
+}
+// Corners of spell-effect pieces to be placed between two ticks (battle_fx, further down), applied
+// once the frame has been checked against the game's own picture.
+namespace battle_fx {
+struct Corner {float p[4],c[4];};
+struct Move {uint32_t op,vertex;Corner to;};
+static std::vector<Move> moves;
+static void apply(std::vector<Op>& ops){
+    for(const Move& m:moves){
+        if(m.op>=ops.size()||m.vertex>=ops[m.op].vertices.size())continue;
+        Vertex& v=ops[m.op].vertices[m.vertex];memcpy(v.p,m.to.p,16);memcpy(v.c,m.to.c,16);
+    }
+    moves.clear();
+}
+}
+static void add_battle_layer(){
+    auto& ops=current.ops;
+    battle_fx::apply(ops);
+    // The console's rasterizer refused any face wider than 1023 or taller
+    // than 511 of its pixels, and the game leans on that: ground faces that
+    // pass behind the eye come out thousands of pixels across. The canvas
+    // here is twice the console's.
+    if(battle_phase_seen){
+        static unsigned dropped=0,frames=0;
+        for(auto& op:ops){
+            if(op.clear||!op.target||op.mode!=GL_TRIANGLES||op.vertices.size()<3||std::abs(op.state.projection[0]-2.f/640)>.00001f)continue;
+            if(WideView::hud_vertex(op.vertices[0]))continue;
+            for(size_t t=0;t+2<op.vertices.size();t+=3){
+                Vertex* v=&op.vertices[t];
+                const float wide=std::max({v[0].p[0],v[1].p[0],v[2].p[0]})-std::min({v[0].p[0],v[1].p[0],v[2].p[0]});
+                const float tall=std::max({v[0].p[1],v[1].p[1],v[2].p[1]})-std::min({v[0].p[1],v[1].p[1],v[2].p[1]});
+                if(wide<=2046&&tall<=1022)continue;
+                ++dropped;v[1]=v[0];v[2]=v[0];
+            }
+        }
+        if(++frames%600==0)dropped=0;
+    }
+    // battle_layer_first: where the engine's pass draws its first solid piece; battle_layer_last: where it ends.
+    if(battle_layer_last<=ops.size()&&battle_layer_first<=battle_layer_last){
+        if(!battle_layer_behind.empty())ops.insert(ops.begin()+battle_layer_last,battle_layer_behind.begin(),battle_layer_behind.end());
+        if(!battle_layer_ahead.empty())ops.insert(ops.begin()+battle_layer_first,battle_layer_ahead.begin(),battle_layer_ahead.end());
+    }
+    battle_layer_ahead.clear();battle_layer_behind.clear();
+}
 static float replay(GLuint target,float alpha,bool widescreen=false,bool motion=false,
                     const EncounterReplay* encounter=nullptr){
     if(current.camera_cut)alpha=1;
@@ -1926,6 +1991,7 @@ static float replay(GLuint target,float alpha,bool widescreen=false,bool motion=
             vertices=scratch.data();
         }
         vertices=view.position_hud(op,vertices,scratch);
+        {static std::vector<Vertex> menu_vertices;vertices=view.menu_layout(op,vertices,menu_vertices);}
         if(widescreen&&current.mode==3)vertices=WideView::gauge_atlas(op,vertices,scratch);
         vertex_count=(GLsizei)op.vertices.size();
         static std::vector<Vertex> layer_vertices;
@@ -2004,8 +2070,10 @@ static float replay(GLuint target,float alpha,bool widescreen=false,bool motion=
     // time for the 15 Hz simulation, even when a cached replay alone is cheaper.
     const bool common_draw_cache=gameplay&&!current.menu_edge&&current.travel!=Frame::Travel::fade&&
         (current.mode!=3||display_settings.fps!=120);
+    // A battle the engine draws four times per tick is replayed as often as the 60 FPS setting was.
+    const bool engine_battle=engine_battle_capture&&current.mode==3;
     const bool reuse_draw_state=!view.full_map&&(deck_renderer?
-        deck_gameplay||(display_settings.fps==60&&common_draw_cache):common_draw_cache);
+        deck_gameplay||((display_settings.fps==60||engine_battle)&&common_draw_cache):common_draw_cache);
     const Op* atlas_draw=display_settings.atlas?view.full_map:nullptr;
     SamplerState replay_samplers;
     auto draw_op=[&](const Op&op){
@@ -2032,6 +2100,7 @@ static float replay(GLuint target,float alpha,bool widescreen=false,bool motion=
             !memcmp(op.state.scissor,last_draw->state.scissor,sizeof(op.state.scissor))&&
             !memcmp(op.state.projection,last_draw->state.projection,sizeof(op.state.projection))&&
             view.world_map_draw(op)==view.world_map_draw(*last_draw)&&
+            view.tiled_plane_shift(op)==view.tiled_plane_shift(*last_draw)&&
             (!view.corner_hud||view.clipped_hud_side(op)==view.clipped_hud_side(*last_draw));
         set_state(op.state,last_draw?&last_draw->state:nullptr,view.outer_width&&!same_scene_view,reuse_draw_state?&replay_samplers:nullptr);
         if(!last_draw||memcmp(&op.raster,&last_draw->raster,sizeof(op.raster)))apply_extra(op.raster);
@@ -2353,7 +2422,97 @@ static BOOL timed_swap(HDC handle,float alpha=-1,bool outer_restores=false,doubl
     const bool probed=deck_recovery_scene(current.mode)&&deck_output_diagnostics&&
         deck_output.before_swap(alpha,began,outer_restores,native_replayed);
     const double swap_start=(deck_fixed_rate()||alpha>=0)?now():0;
+#ifdef GEO_NATIVE_CAPTURE
+#endif
+    {   // Diagnostic: the last presented frames, written out on request or when a battle ends.
+        static int wanted=-1;static std::vector<unsigned char> ring,full;static unsigned head=0,count=0,files=0,polls=0;static int ring_mode=-1;
+        static std::vector<std::pair<double,int>> stamps;
+        constexpr unsigned slots=420,rw=320,rh=180;
+        if(wanted<0){wanted=GetFileAttributesA("FF8_geometry_ring.enabled")!=INVALID_FILE_ATTRIBUTES;if(wanted){ring.resize(size_t(slots)*rw*rh*3);stamps.resize(slots);}}
+        if(wanted&&current.w>0&&current.h>0){
+            const int w=current.w,h=current.h;full.resize(size_t(w)*h*4);
+            GLint read=0,pack=0,align=4;glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);glGetIntegerv(GL_PACK_ALIGNMENT,&align);
+            pBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_BACK);if(pack)pBindBuffer(GL_PIXEL_PACK_BUFFER,0);glPixelStorei(GL_PACK_ALIGNMENT,1);
+            glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,full.data());
+            glPixelStorei(GL_PACK_ALIGNMENT,align);if(pack)pBindBuffer(GL_PIXEL_PACK_BUFFER,pack);pBindFramebuffer(GL_READ_FRAMEBUFFER,read);
+            unsigned char* to=ring.data()+size_t(head)*rw*rh*3;
+            for(unsigned y=0;y<rh;y++)for(unsigned x=0;x<rw;x++){
+                const unsigned char* from=full.data()+(size_t(h-1-y*h/rh)*w+x*w/rw)*4;
+                *to++=from[0];*to++=from[1];*to++=from[2];
+            }
+            const int mode_now=game_mode();
+            {static std::string note;note.clear();char line[260];
+                if(ring_notes.size()!=slots)ring_notes.resize(slots);
+                if(mode_now==3||mode_now==2)for(size_t n=0;n<current.ops.size();n++){
+                    const Op& op=current.ops[n];
+                    if(op.clear||op.vertices.size()<3||op.mode!=GL_TRIANGLES)continue;
+                    const bool plain=!op.state.texture[0].id;
+                    float l=1e9f,r=-1e9f,t=1e9f,b=-1e9f,w0=1e9f,w1=-1e9f;
+                    for(const auto& v:op.vertices){l=std::min(l,v.p[0]);r=std::max(r,v.p[0]);t=std::min(t,v.p[1]);b=std::max(b,v.p[1]);w0=std::min(w0,v.p[3]);w1=std::max(w1,v.p[3]);}
+                    if(plain&&std::abs(w0-1)>.01f){snprintf(line,sizeof(line)," op %zu t%u plain v %zu col %.2f %.2f %.2f %.2f x %.0f..%.0f y %.0f..%.0f w %.6f..%.6f p0 %.5f\n",n,op.target,op.vertices.size(),op.vertices[0].c[0],op.vertices[0].c[1],op.vertices[0].c[2],op.vertices[0].c[3],l,r,t,b,w0,w1,op.state.projection[0]);note+=line;}
+                    if(std::abs(w0-1)<=.01f)continue;
+                    unsigned listed=0;
+                    for(size_t k=0;k+2<op.vertices.size()&&listed<6;k+=3){
+                        const Vertex* v=&op.vertices[k];float edge=0;bool edgey=false;
+                        for(int q=0;q<3;q++){const float dx=v[q].p[0]-v[(q+1)%3].p[0],dy=v[q].p[1]-v[(q+1)%3].p[1];edge=std::max(edge,std::sqrt(dx*dx+dy*dy));edgey|=std::abs(v[q].p[0])>=2040||std::abs(v[q].p[1])>=2040;}
+                        if(!(plain&&edge>250)&&!edgey)continue;
+                        ++listed;snprintf(line,sizeof(line),"  tri op %zu tex %u edge %.0f | %.0f,%.0f w %.6f | %.0f,%.0f w %.6f | %.0f,%.0f w %.6f\n",n,op.state.texture[0].id,edge,v[0].p[0],v[0].p[1],v[0].p[3],v[1].p[0],v[1].p[1],v[1].p[3],v[2].p[0],v[2].p[1],v[2].p[3]);note+=line;
+                    }
+                }
+                if(mode_now==2){
+                    std::map<GLuint,unsigned> textures;size_t vertices=0;unsigned huge=0;float hi=0;
+                    for(const Op& op:current.ops){
+                        if(op.clear)continue;
+                        vertices+=op.vertices.size();textures[op.state.texture[0].id]+=(unsigned)op.vertices.size();
+                        if(op.mode==GL_TRIANGLES)for(size_t k=0;k+2<op.vertices.size();k+=3){
+                            const Vertex* v=&op.vertices[k];
+                            const float wide=std::max({v[0].p[0],v[1].p[0],v[2].p[0]})-std::min({v[0].p[0],v[1].p[0],v[2].p[0]});
+                            const float tall=std::max({v[0].p[1],v[1].p[1],v[2].p[1]})-std::min({v[0].p[1],v[1].p[1],v[2].p[1]});
+                            if(std::abs(v[0].p[3]-1)>.01f){huge+=wide>2046||tall>1022;hi=std::max(hi,std::max(wide,tall));}
+                        }
+                    }
+                    snprintf(line,sizeof(line)," world ops %zu vertices %zu oversized %u largest %.0f p0 %.5f valid %d presenting %d textures",current.ops.size(),vertices,huge,hi,current.ops.empty()?0.f:current.ops.back().state.projection[0],(int)current.valid,(int)can_present);note+=line;
+                    for(const auto& t:textures){snprintf(line,sizeof(line)," %u:%u",t.first,t.second);note+=line;}
+                    note+="\n values"+ring_world_note+"\n";
+                }
+                ring_notes[head]=note;}
+            stamps[head]={now(),mode_now|(mode_now==3?battle_phase_seen<<16:0)};head=(head+1)%slots;count=std::min(count+1,slots);
+            bool write=ring_mode==3&&mode_now!=3&&mode_now!=3003;ring_mode=mode_now;
+            if(++polls%30==0&&GetFileAttributesA("FF8_ring_dump")!=INVALID_FILE_ATTRIBUTES){DeleteFileA("FF8_ring_dump");write=true;}
+            if(write&&files<12){
+                char name[64];snprintf(name,sizeof(name),"FF8_ringops_%u.txt",files);
+                if(FILE* text=fopen(name,"w")){
+                    for(unsigned i=0;i<count;i++){const unsigned at=(head+slots-count+i)%slots;fprintf(text,"frame %u mode %d phase %d\n%s",i,stamps[at].second&0xffff,stamps[at].second>>16,ring_notes[at].c_str());}
+                    fclose(text);
+                }
+                snprintf(name,sizeof(name),"FF8_ring_%u.bin",files++);
+                if(FILE* out=fopen(name,"wb")){
+                    unsigned header[3]={count,rw,rh};fwrite(header,4,3,out);
+                    for(unsigned i=0;i<count;i++){
+                        const unsigned slot=(head+slots-count+i)%slots;
+                        fwrite(&stamps[slot].first,8,1,out);fwrite(&stamps[slot].second,4,1,out);
+                        fwrite(ring.data()+size_t(slot)*rw*rh*3,1,rw*rh*3,out);
+                    }
+                    fclose(out);
+                }
+            }
+        }
+    }
+    idle_valid=false;
+    if(idle_frame){
+        RECT box;HWND window=WindowFromDC(handle);
+        if(window&&GetClientRect(window,&box)&&box.right>0&&box.bottom>0){
+            resize(idle_copy,box.right,box.bottom,false);
+            blit(0,idle_copy.fbo,box.right,box.bottom,box.right,box.bottom,GL_COLOR_BUFFER_BIT);
+            idle_dc=handle;idle_valid=true;
+        }
+        idle_frame=false;
+    }
+    const double swap_began=now();
     BOOL result=real_swap(handle);
+    real_swap_seconds+=now()-swap_began;
+#ifdef GEO_NATIVE_CAPTURE
+#endif
     array_shadow.valid=false;forget_fixed_state();forget_bindings();
     update_notice::after_swap(drawn_notice,result!=FALSE);
     if(result&&alpha>=0)presentation_clock.submitted(swap_start);
@@ -2761,7 +2920,7 @@ static int game_mode(){
 #ifdef GEO_NATIVE_CAPTURE
     // The encounter effect shares guest mode 3 with combat even at 4:3.
     // Only that ambiguous word needs an extra lookup on the native 4:3 path.
-    if(display_settings.wide||(display_settings.fps&&value==3)){
+    if(display_settings.wide||((display_settings.fps||display_settings.engine)&&value==3)){
         uint32_t obj=0,loop=0;
         if(native_pose::fetch(engine_layout->main_object,&obj,4)&&obj&&obj<0x10000000&&
            native_pose::fetch(obj+0xb40,&loop,4)&&loop==engine_layout->encounter_loop)return encounter_transition;
@@ -2769,7 +2928,337 @@ static int game_mode(){
 #endif
     return value;
 }
+#ifdef GEO_NATIVE_CAPTURE
+#include "engine_rate.h"
+// What a spell's own code draws (flames, sparks, rings of light) is laid out once per tick of the
+// battle, already in screen positions. The frames in between show each of those pieces part of the
+// way from where the tick before left it. The pieces come from the engine's own draw list
+// (engine_battle.h); the driver hands them on as triangles in an order of its own, so each is found
+// again by its corners.
+namespace battle_fx {
+struct Unit {uint64_t sig=0,kind=0,hash=0;unsigned corners=0;float cx=0,cy=0,w=0,size=0;bool taken=false;Corner v[4];};
+struct Piece {uint64_t sig=0,kind=0,hash=0;BYTE corners=0,count=0,corner[6]{};std::pair<uint32_t,uint32_t> at[6],lead[4];};
+static std::vector<Unit> kept;static std::unordered_map<uint64_t,std::vector<uint32_t>> kept_by_sig,kept_by_kind;
+static unsigned kept_serial=0,pairs_serial=0;static bool kept_valid=false;
+static std::unordered_map<uint64_t,uint32_t> pairs;
+static std::vector<Piece> pieces;
+static unsigned stat_pieces=0,stat_paired=0,stat_loose=0,stat_lost=0,stat_frames=0,stat_held=0,stat_joined=0;
+static inline uint64_t mix(uint64_t h,const void* data,size_t bytes){
+    const uint32_t* w=(const uint32_t*)data;uint32_t a=(uint32_t)h,b=(uint32_t)(h>>32);
+    for(size_t i=0;i<bytes/4;++i){a=(a^w[i])*0x9e3779b1u;a=(a<<13)|(a>>19);b=(b+w[i])*0x85ebca6bu;b=(b<<17)|(b>>15);}
+    return (uint64_t(b^(a>>7))<<32)|(a^(b<<3));
+}
+static void reset(){kept.clear();kept_by_sig.clear();kept_by_kind.clear();pairs.clear();moves.clear();kept_valid=false;}
+// A triangle's corners in the list's units, in a fixed order.
+static uint64_t corners_key(const int32_t (*points)[2]){
+    int32_t sorted[3][2];memcpy(sorted,points,sizeof(sorted));
+    auto less=[](const int32_t* a,const int32_t* b){return a[0]<b[0]||(a[0]==b[0]&&a[1]<b[1]);};
+    for(int i=0;i<2;++i)for(int j=0;j<2-i;++j)if(less(sorted[j+1],sorted[j])){std::swap(sorted[j][0],sorted[j+1][0]);std::swap(sorted[j][1],sorted[j+1][1]);}
+    return mix(0x51ed270b3f6a11ull,sorted,sizeof(sorted))|1;
+}
+static bool fill(Unit& u,const Piece& piece,const std::vector<Op>& ops){
+    u.sig=piece.sig;u.kind=piece.kind;u.hash=piece.hash;u.corners=piece.corners;u.cx=u.cy=u.w=0;u.taken=false;
+    float l=1e30f,r=-1e30f,t=1e30f,b=-1e30f;
+    for(unsigned q=0;q<piece.corners;++q){
+        const Vertex& v=ops[piece.lead[q].first].vertices[piece.lead[q].second];
+        memcpy(u.v[q].p,v.p,16);memcpy(u.v[q].c,v.c,16);u.cx+=v.p[0];u.cy+=v.p[1];u.w+=v.p[3];
+        l=std::min(l,v.p[0]);r=std::max(r,v.p[0]);t=std::min(t,v.p[1]);b=std::max(b,v.p[1]);
+        if(!(v.p[3]>0))return false;
+    }
+    u.cx/=piece.corners;u.cy/=piece.corners;u.w/=piece.corners;u.size=std::max(r-l,b-t);
+    // The console refused faces this large; they are collapsed later and have no place in between.
+    return r-l<=2046&&b-t<=1022;
+}
+static void move(const Piece& piece,const Unit& from,const std::vector<Op>& ops,float alpha){
+    for(unsigned n=0;n<piece.count;++n){
+        const unsigned q=piece.corner[n];
+        const Vertex& v=ops[piece.lead[q].first].vertices[piece.lead[q].second];
+        Move m{piece.at[n].first,piece.at[n].second,{}};
+        for(int i=0;i<4;++i){m.to.p[i]=from.v[q].p[i]+(v.p[i]-from.v[q].p[i])*alpha;m.to.c[i]=from.v[q].c[i]+(v.c[i]-from.v[q].c[i])*alpha;}
+        moves.push_back(m);
+    }
+}
+// Pairs this tick's pieces with the last tick's: first those drawn from the same part of the same
+// sheet, then what is left by sheet alone (a flame that moved on to its next drawing).
+static void pair_up(const std::vector<Op>& ops){
+    pairs.clear();
+    static std::vector<Unit> now;static std::vector<BYTE> sound,done;
+    now.resize(pieces.size());sound.resize(pieces.size());done.assign(pieces.size(),0);
+    for(size_t n=0;n<pieces.size();++n)sound[n]=fill(now[n],pieces[n],ops);
+    static std::unordered_map<uint64_t,std::vector<uint32_t>> groups;
+    static std::vector<int> near_kept,near_now;static std::vector<float> reach;static std::vector<uint32_t> before;
+    size_t budget=600000;
+    for(int pass=0;pass<2;++pass){
+        const auto& table=pass?kept_by_kind:kept_by_sig;
+        for(auto& g:groups)g.second.clear();
+        for(uint32_t n=0;n<pieces.size();++n)if(sound[n]&&!done[n]){const uint64_t key=pass?pieces[n].kind:pieces[n].sig;if(table.count(key))groups[key].push_back(n);}
+        for(const auto& g:groups){
+            if(g.second.empty())continue;
+            const auto& after=g.second;
+            before.clear();for(uint32_t a:table.find(g.first)->second)if(!kept[a].taken)before.push_back(a);
+            if(before.empty())continue;
+            if(before.size()*after.size()>budget)continue;
+            budget-=before.size()*after.size();
+            near_kept.assign(after.size(),-1);near_now.assign(before.size(),-1);reach.assign(before.size(),1e30f);
+            for(size_t j=0;j<after.size();++j){
+                const Unit& u=now[after[j]];float best=1e30f;
+                for(size_t a=0;a<before.size();++a){
+                    const Unit& k=kept[before[a]];
+                    // Apart on screen, plus apart in depth: two flames of one cloud, one before the
+                    // model and one behind it, are not the same flame.
+                    const float depth=std::abs(k.w-u.w)/std::max(k.w,u.w);
+                    const float d=std::max(std::abs(k.cx-u.cx),std::abs(k.cy-u.cy))+300.f*depth;
+                    if(d<best){best=d;near_kept[j]=(int)a;}
+                    if(d<reach[a]){reach[a]=d;near_now[a]=(int)j;}
+                }
+            }
+            const float limit=pass?40.f:before.size()==1&&after.size()==1?160.f:64.f;
+            for(size_t j=0;j<after.size();++j){
+                const int a=near_kept[j];if(a<0||near_now[a]!=(int)j||reach[a]>limit)continue;
+                Unit& k=kept[before[a]];const Unit& u=now[after[j]];
+                if(k.corners!=u.corners||k.size>1.6f*u.size+4||u.size>1.6f*k.size+4)continue;
+                bool same=true,good=true;
+                for(unsigned q=0;q<u.corners&&good;++q){
+                    if(memcmp(&k.v[q],&u.v[q],sizeof(Corner)))same=false;
+                    if(std::abs(k.v[q].p[0]-u.v[q].p[0])>2*limit||std::abs(k.v[q].p[1]-u.v[q].p[1])>2*limit)good=false;
+                    if(k.v[q].p[3]>1.5f*u.v[q].p[3]||u.v[q].p[3]>1.5f*k.v[q].p[3])good=false;
+                }
+                if(!good)continue;
+                k.taken=true;done[after[j]]=1;
+                if(same)continue;
+                pairs[u.hash]=before[a];++(pass?stat_loose:stat_paired);
+            }
+        }
+    }
+    if(pairs.empty())return;
+    // Pieces that share an edge are one surface: a wave, a sheet of ice, a fan of light. Every
+    // corner of it must go to one place, or the surface opens along the seam. Each piece with a
+    // pair says where the corner comes from; the pieces that disagree with their neighbours lose
+    // their say, and they and the pieces with no pair (new in view this tick) are carried by the
+    // rest. A surface too much in doubt keeps the engine's own step, whole. Pieces that only
+    // touch at one corner are not a surface, and each goes its own way.
+    struct Joint {uint64_t key;uint32_t piece,corner,root;};
+    struct Edge {uint64_t a,b;uint32_t piece;};
+    enum : BYTE {loose,paired,still,dropped};
+    static std::vector<Joint> joints;static std::vector<Edge> edges;static std::vector<uint32_t> parent,out,tally;
+    static std::vector<BYTE> state,hold,known;static std::vector<float> lean,drift,step,travel;static std::vector<int32_t> made;
+    const uint32_t count=(uint32_t)pieces.size();
+    auto corner_of=[&](uint32_t n,unsigned q)->const Vertex&{return ops[pieces[n].lead[q].first].vertices[pieces[n].lead[q].second];};
+    auto root=[&](uint32_t n){while(parent[n]!=n)n=parent[n]=parent[parent[n]];return n;};
+    joints.clear();edges.clear();out.clear();parent.resize(count);state.resize(count);
+    for(uint32_t n=0;n<count;++n){
+        parent[n]=n;
+        // still: it stands where it stood, or cannot be placed in between.
+        state[n]=pairs.count(pieces[n].hash)?paired:done[n]||!sound[n]?still:loose;
+        const unsigned corners=std::min<unsigned>(pieces[n].corners,4);uint64_t key[4]{};
+        for(unsigned q=0;q<corners;++q){
+            const Vertex& v=corner_of(n,q);
+            key[q]=(uint64_t(uint32_t(lroundf(v.p[0]*4)))<<32)|uint32_t(lroundf(v.p[1]*4));
+            joints.push_back({key[q],n,q,0});
+        }
+        for(unsigned i=0;i<corners;++i)for(unsigned j=i+1;j<corners;++j)
+            if(key[i]!=key[j])edges.push_back({std::min(key[i],key[j]),std::max(key[i],key[j]),n});
+    }
+    std::sort(edges.begin(),edges.end(),[](const Edge& x,const Edge& y){return x.a<y.a||(x.a==y.a&&x.b<y.b);});
+    for(size_t e=1;e<edges.size();++e)if(edges[e].a==edges[e-1].a&&edges[e].b==edges[e-1].b)parent[root(edges[e].piece)]=root(edges[e-1].piece);
+    for(Joint& j:joints)j.root=root(j.piece);
+    std::sort(joints.begin(),joints.end(),[](const Joint& x,const Joint& y){return x.root<y.root||(x.root==y.root&&x.key<y.key);});
+    auto each_corner=[&](auto&& body){
+        for(size_t first=0;first<joints.size();){
+            size_t last=first+1;while(last<joints.size()&&joints[last].root==joints[first].root&&joints[last].key==joints[first].key)++last;
+            body(first,last);first=last;
+        }
+    };
+    // How far back the corner was a tick ago, by this piece's account.
+    auto vote=[&](const Joint& j,float* d){
+        const uint32_t n=j.piece;
+        if(state[n]==still){d[0]=d[1]=0;return true;}
+        if(state[n]!=paired)return false;
+        const float* at=corner_of(n,j.corner).p;
+        const float* from=kept[pairs.find(pieces[n].hash)->second].v[j.corner].p;
+        d[0]=from[0]-at[0];d[1]=from[1]-at[1];return true;
+    };
+    auto apart=[](const float* a,const float* b){return std::abs(a[0]-b[0])>.3f||std::abs(a[1]-b[1])>.3f;};
+    each_corner([&](size_t first,size_t last){
+        if(last-first<2)return;
+        static std::vector<std::array<float,2>> said;static std::vector<uint32_t> who;said.clear();who.clear();
+        for(size_t j=first;j<last;++j){std::array<float,2> d;if(vote(joints[j],d.data())){said.push_back(d);who.push_back(joints[j].piece);}}
+        if(said.size()<2)return;
+        size_t best=0,with=0;
+        for(size_t i=0;i<said.size();++i){
+            size_t agree=0;for(size_t k=0;k<said.size();++k)agree+=!apart(said[i].data(),said[k].data());
+            if(agree>with){with=agree;best=i;}
+        }
+        if(with==said.size())return;
+        const bool carried=with*2>said.size();
+        for(size_t i=0;i<said.size();++i)if(!carried||apart(said[best].data(),said[i].data()))out.push_back(who[i]);
+    });
+    hold.assign(count,0);
+    for(uint32_t n:out){if(sound[n])state[n]=dropped;else hold[root(n)]=1;}
+    known.assign(joints.size(),0);step.assign(joints.size()*2,0);lean.assign(size_t(count)*3,0);drift.assign(size_t(count)*3,0);tally.assign(size_t(count)*2,0);
+    each_corner([&](size_t first,size_t last){
+        const uint32_t r=joints[first].root;++tally[size_t(r)*2+1];
+        float d[2];bool have=false;
+        for(size_t j=first;j<last&&!have;++j)have=vote(joints[j],d);
+        if(!have)return;
+        ++tally[size_t(r)*2];
+        float* sum=&drift[size_t(r)*3];sum[0]+=d[0];sum[1]+=d[1];sum[2]+=1;
+        for(size_t j=first;j<last;++j){
+            known[j]=1;step[j*2]=d[0];step[j*2+1]=d[1];
+            float* l=&lean[size_t(joints[j].piece)*3];l[0]+=d[0];l[1]+=d[1];l[2]+=1;
+        }
+    });
+    // A corner nobody speaks for goes the way its own pieces' other corners go, or, with none, the way the surface goes.
+    each_corner([&](size_t first,size_t last){
+        const uint32_t r=joints[first].root;
+        if(known[first]||hold[r])return;
+        float d[3]{};
+        for(size_t j=first;j<last;++j){const float* l=&lean[size_t(joints[j].piece)*3];if(l[2]>0){d[0]+=l[0]/l[2];d[1]+=l[1]/l[2];d[2]+=1;}}
+        if(!(d[2]>0))memcpy(d,&drift[size_t(r)*3],sizeof(d));
+        if(!(d[2]>0))return;
+        for(size_t j=first;j<last;++j){step[j*2]=d[0]/d[2];step[j*2+1]=d[1]/d[2];}
+    });
+    for(uint32_t r=0;r<count;++r)if(tally[size_t(r)*2]*2<tally[size_t(r)*2+1])hold[r]=1;
+    travel.assign(count,0);
+    for(size_t j=0;j<joints.size();++j)travel[joints[j].piece]=std::max({travel[joints[j].piece],std::abs(step[j*2]),std::abs(step[j*2+1])});
+    for(uint32_t n=0;n<count;++n){
+        // What is dropped or held loses its pair; what is carried gets its place of a tick ago below.
+        if((hold[root(n)]||state[n]==dropped)&&pairs.erase(pieces[n].hash)&&hold[root(n)])++stat_held;
+    }
+    made.assign(count,-1);
+    for(size_t j=0;j<joints.size();++j){
+        const uint32_t n=joints[j].piece;
+        if((state[n]!=loose&&state[n]!=dropped)||hold[joints[j].root]||travel[n]<.01f)continue;
+        if(made[n]<0){made[n]=(int32_t)kept.size();kept.push_back(now[n]);pairs[pieces[n].hash]=(uint32_t)made[n];++stat_joined;}
+        Corner& c=kept[made[n]].v[joints[j].corner];c.p[0]+=step[j*2];c.p[1]+=step[j*2+1];
+    }
+}
+template<class Canvas>
+static void frame(const std::vector<Op>& ops,size_t begin,size_t end,int phase,bool first,unsigned serial,bool blending,Canvas canvas){
+    moves.clear();pieces.clear();
+    const auto& listed=engine_rate::battle::listed;
+    const bool live=blending&&engine_rate::battle::listed_set&&!listed.empty();
+    if(phase==4){kept.clear();kept_by_sig.clear();kept_by_kind.clear();kept_valid=live;kept_serial=serial;}
+    if(!live){if(first)pairs.clear();return;}
+    // Every triangle of the pass, by its corners. The list's units are a quarter of a canvas pixel,
+    // from an origin the engine moves (24 rows down in most battles; a quake shifts it).
+    static std::vector<std::pair<uint32_t,uint32_t>> triangles;static std::vector<uint64_t> keys;static std::vector<uint32_t> table;static std::vector<BYTE> used;
+    static std::vector<std::array<int32_t,6>> corners;
+    static int32_t origin[2]={0,96};
+    triangles.clear();corners.clear();
+    for(size_t i=begin;i<end;++i){
+        const Op& op=ops[i];if(op.clear||op.mode!=GL_TRIANGLES||!canvas(op))continue;
+        for(size_t t=0;t+2<op.vertices.size();t+=3){
+            std::array<int32_t,6> points;
+            for(int c=0;c<3;++c){points[c*2]=(int32_t)lroundf(op.vertices[t+c].p[0]*4);points[c*2+1]=(int32_t)lroundf(op.vertices[t+c].p[1]*4);}
+            triangles.push_back({(uint32_t)i,(uint32_t)t});corners.push_back(points);
+        }
+    }
+    size_t slots=64;while(slots<triangles.size()*2)slots*=2;
+    keys.resize(triangles.size());
+    auto find=[&](uint64_t key){
+        for(size_t at=key&(slots-1);table[at];at=(at+1)&(slots-1)){const uint32_t n=table[at]-1;if(keys[n]==key&&!used[n]){used[n]=1;return (int)n;}}
+        return -1;
+    };
+    unsigned lost=0;
+    for(int attempt=0;attempt<2;++attempt){
+        if(attempt){
+            // Too few found: the origin moved. The shape of a triangle does not depend on it, so
+            // the first pieces vote for where it is now.
+            static std::vector<std::pair<std::array<int32_t,2>,unsigned>> votes;votes.clear();
+            auto shape=[](const int32_t (*points)[2],int32_t* low){
+                low[0]=std::min({points[0][0],points[1][0],points[2][0]});low[1]=std::min({points[0][1],points[1][1],points[2][1]});
+                int32_t moved[3][2];for(int c=0;c<3;++c){moved[c][0]=points[c][0]-low[0];moved[c][1]=points[c][1]-low[1];}
+                return corners_key(moved);
+            };
+            static std::vector<int32_t> lows;lows.resize(triangles.size()*2);
+            for(uint32_t n=0;n<triangles.size();++n){
+                int32_t points[3][2];for(int c=0;c<3;++c){points[c][0]=corners[n][c*2];points[c][1]=corners[n][c*2+1];}
+                keys[n]=shape(points,&lows[n*2]);
+            }
+            table.assign(slots,0);
+            for(uint32_t n=0;n<triangles.size();++n){size_t at=keys[n]&(slots-1);while(table[at])at=(at+1)&(slots-1);table[at]=n+1;}
+            unsigned asked=0;
+            for(const auto& l:listed){
+                if(asked>=64)break;
+                int32_t points[3][2],low[2];for(int c=0;c<3;++c){points[c][0]=l.xy[c][0];points[c][1]=l.xy[c][1];}
+                if(points[0][0]==points[1][0]&&points[0][1]==points[1][1])continue;
+                ++asked;
+                const uint64_t key=shape(points,low);
+                for(size_t at=key&(slots-1);table[at];at=(at+1)&(slots-1)){
+                    const uint32_t n=table[at]-1;if(keys[n]!=key)continue;
+                    const std::array<int32_t,2> offset={lows[n*2]-low[0],lows[n*2+1]-low[1]};
+                    bool known=false;for(auto& v:votes)if(v.first==offset){++v.second;known=true;break;}
+                    if(!known&&votes.size()<256)votes.push_back({offset,1});
+                }
+            }
+            const std::pair<std::array<int32_t,2>,unsigned>* best=nullptr;
+            for(const auto& v:votes)if(!best||v.second>best->second)best=&v;
+            if(!best||best->second<3||best->second*3<asked||(best->first[0]==origin[0]&&best->first[1]==origin[1]))break;
+            origin[0]=best->first[0];origin[1]=best->first[1];
+        }
+        for(uint32_t n=0;n<triangles.size();++n){
+            int32_t points[3][2];for(int c=0;c<3;++c){points[c][0]=corners[n][c*2]-origin[0];points[c][1]=corners[n][c*2+1]-origin[1];}
+            keys[n]=corners_key(points);
+        }
+        table.assign(slots,0);used.assign(triangles.size(),0);
+        for(uint32_t n=0;n<triangles.size();++n){size_t at=keys[n]&(slots-1);while(table[at])at=(at+1)&(slots-1);table[at]=n+1;}
+        pieces.clear();lost=0;
+        for(const auto& l:listed){
+            Piece piece;piece.corners=l.corners;bool whole=true;
+            for(unsigned face=0;face+3<=l.corners&&whole;++face){
+                int32_t points[3][2];for(int c=0;c<3;++c){points[c][0]=l.xy[face+c][0];points[c][1]=l.xy[face+c][1];}
+                const int n=find(corners_key(points));
+                if(n<0){whole=false;break;}
+                for(int c=0;c<3;++c){
+                    const int32_t x=corners[n][c*2]-origin[0],y=corners[n][c*2+1]-origin[1];
+                    int corner=-1;for(unsigned q=face;q<face+3;++q)if(l.xy[q][0]==x&&l.xy[q][1]==y){corner=(int)q;break;}
+                    if(corner<0){whole=false;break;}
+                    piece.at[piece.count]={triangles[n].first,triangles[n].second+c};piece.corner[piece.count++]=(BYTE)corner;
+                }
+            }
+            if(!whole){++lost;continue;}
+            unsigned seen=0;
+            for(unsigned n=0;n<piece.count;++n)if(!(seen&(1u<<piece.corner[n]))){seen|=1u<<piece.corner[n];piece.lead[piece.corner[n]]=piece.at[n];}
+            if(seen!=(1u<<piece.corners)-1){++lost;continue;}
+            const Op& op=ops[piece.at[0].first];
+            if(WideView::hud_vertex(op.vertices[piece.at[0].second]))continue;
+            const uint32_t key[5]={(uint32_t)op.state.texture[0].id,(uint32_t)op.state.blend,(uint32_t)op.state.src_rgb,(uint32_t)op.state.dst_rgb,(uint32_t)l.code};
+            piece.kind=mix(0x9ae16a3b2f90404full,key,sizeof(key));
+            uint64_t sig=piece.kind,hash;
+            for(unsigned q=0;q<piece.corners;++q)sig=mix(sig,ops[piece.lead[q].first].vertices[piece.lead[q].second].uv[0],8);
+            hash=sig;
+            for(unsigned q=0;q<piece.corners;++q){const Vertex& v=ops[piece.lead[q].first].vertices[piece.lead[q].second];hash=mix(hash,v.p,16);hash=mix(hash,v.c,16);}
+            piece.sig=sig;piece.hash=hash;pieces.push_back(piece);
+        }
+        if(lost*8<=listed.size())break;
+    }
+    stat_lost+=lost;
+    // Corners that find no triangle mean the two do not line up here: leave the tick as it is.
+    if(lost*8>listed.size()){pieces.clear();if(first)pairs.clear();if(phase==4)kept_valid=false;return;}
+    if(first){
+        ++stat_frames;stat_pieces+=(unsigned)pieces.size();
+        pairs_serial=serial;
+        if(kept_valid&&kept_serial+1==serial&&!kept.empty())pair_up(ops);else pairs.clear();
+    }
+    if(phase==4){
+        for(const Piece& piece:pieces){
+            Unit u;if(!fill(u,piece,ops))continue;
+            kept_by_sig[u.sig].push_back((uint32_t)kept.size());kept_by_kind[u.kind].push_back((uint32_t)kept.size());kept.push_back(u);
+        }
+        return;
+    }
+    if(pairs_serial!=serial||pairs.empty())return;
+    for(const Piece& piece:pieces){
+        const auto found=pairs.find(piece.hash);
+        if(found!=pairs.end())move(piece,kept[found->second],ops,phase/4.f);
+    }
+}
+}
+#endif
 static Surface encounter_native;
+static bool engine_rate_stats=false;
+static double battle_fx_time=0,battle_fx_worst=0;
 static Surface encounter_background;
 static GLuint encounter_feedback=0;
 static const Op* final_surface_copy(const Frame& f,WideView::Bounds* footprint=nullptr){
@@ -2858,6 +3347,9 @@ static bool present_native_layout(const Frame& f,const WideView& v,GLuint target
     if(!transient_3d&&!v.menu&&!v.outer_width&&!f.menu_edge&&f.travel==Frame::Travel::none)return false;
     if(!v.menu&&!gameplay_layout(f.layout()))return false;
     const int w=f.w,h=f.h;if(w<=0||h<=0)return false;
+    // A menu laid out for the wide picture is drawn again from its own
+    // draws: the native 4:3 image cannot be rearranged after the fact.
+    if(v.menu&&v.menu_stretch>1&&f.valid&&&f==&current){replay(target,1,true);return true;}
     Guard guard(Frame{});
     resize(encounter_native,w,h,false);
     blit(target,encounter_native.fbo,w,h,w,h,GL_COLOR_BUFFER_BIT);
@@ -2915,11 +3407,24 @@ static bool present_encounter(int w,int h,int lines){
     resize(native,w,h,false);
     blit(0,native.fbo,w,h,w,h,GL_COLOR_BUFFER_BIT);
     const auto& ops=current.ops;
-    const bool known=current.valid&&ops.size()==6&&ops[0].target&&ops[0].clear&&
+    // The feedback pass, any number of full-screen filter passes (the flash of a world map
+    // encounter adds a tinted quad on top of one), the output.
+    const size_t n=ops.size();
+    bool known=current.valid&&n>=6&&ops[0].target&&ops[0].clear&&
         !(ops[0].clear&GL_COLOR_BUFFER_BIT)&&ops[1].target==ops[0].target&&
-        ops[1].state.blend&&ops[1].state.dst_rgb==GL_ONE&&ops[4].target==0&&
-        ops[4].clear==GL_COLOR_BUFFER_BIT&&ops[5].target==0&&ops[5].mode==GL_TRIANGLES&&
-        ops[5].vertices.size()==6&&current.w==w&&current.h==h;
+        // The flash at its peak clears the feedback whole instead of drawing into it.
+        (ops[1].clear?(ops[1].clear&GL_COLOR_BUFFER_BIT)!=0:ops[1].state.blend&&ops[1].state.dst_rgb==GL_ONE)&&ops[n-2].target==0&&
+        ops[n-2].clear==GL_COLOR_BUFFER_BIT&&ops[n-1].target==0&&ops[n-1].mode==GL_TRIANGLES&&
+        ops[n-1].vertices.size()==6&&current.w==w&&current.h==h;
+    GLuint pass=0;
+    for(size_t i=2;known&&i+2<n;++i){
+        const Op& op=ops[i];
+        if(op.clear){known=op.target&&op.target!=ops[0].target&&op.target!=pass&&i+3<n&&!ops[i+1].clear;pass=op.target;}
+        else known=pass&&op.target==pass&&op.mode==GL_TRIANGLES&&op.vertices.size()==6;
+    }
+    if(engine_rate_stats&&!known){static int said=0;if(said<6){++said;char line[400];int at=snprintf(line,sizeof(line),"encounter sequence not recognised, %zu operations:",ops.size());
+        for(size_t i=0;i<ops.size()&&i<14&&at<360;++i)at+=snprintf(line+at,sizeof(line)-at," [t%u c%x m%x v%zu b%d d%x]",ops[i].target,ops[i].clear,ops[i].mode,ops[i].vertices.size(),ops[i].state.blend,ops[i].state.dst_rgb);
+        snprintf(line+at,sizeof(line)-at,"\n");log(line);}}
     if(known){
         try{
             const GLuint feedback=ops[0].target;
@@ -2967,57 +3472,85 @@ static bool present_encounter(int w,int h,int lines){
 static NativePaceGuard pace_guard;
 // Settings the guard replaced in memory only. The INI keeps the user's choice.
 static struct PaceRestore {int fps_setting=0;bool wide=false,atlas=false,held=false;} pace_restore;
+// What the guard has taken away: 1 the engine's 60 FPS, 2 the widescreen picture and the map too.
+static int pace_level=0,pace_scene_level[4]{};
 static bool pace_original_selected(){
     return !display_settings.fps_setting&&!display_settings.wide&&!display_settings.atlas;
 }
-static void pace_check(double time,double interval){
+static void pace_take(int level){
+    if(!pace_restore.held)pace_restore={display_settings.fps_setting,display_settings.wide,display_settings.atlas,true};
+    display_settings.select_fps(0);
+    if(level>=2){display_settings.wide=false;display_settings.atlas=false;}
+    pace_level=level;
+}
+static void pace_give(){
+    if(pace_restore.held){
+        display_settings.select_fps(pace_restore.fps_setting);
+        display_settings.wide=pace_restore.wide;display_settings.atlas=pace_restore.atlas;
+        pace_restore.held=false;
+    }
+    pace_level=0;
+}
+// The engine's own pacer ran within the last tenth of a second: this frame is one of its 60.
+// Menus and loading screens inside a gameplay mode keep the game's own timing.
+static bool engine_pacing(double time){
+#ifdef GEO_NATIVE_CAPTURE
+    return display_settings.engine&&engine_rate::paced_at>0&&time-engine_rate::paced_at<.1;
+#else
+    (void)time;return false;
+#endif
+}
+static void pace_check(double time,double interval,bool idle){
     static int last_mode=-1;
     const int mode=game_mode();
-    if(pace_restore.held&&!pace_original_selected()){
+    if(pace_restore.held&&(display_settings.fps_setting||(pace_level>=2&&(display_settings.wide||display_settings.atlas)))){
         // The user picked new settings in F8. Keep them and watch again.
-        pace_restore.held=false;pace_guard.restart(time);
+        pace_restore.held=false;pace_level=0;pace_guard.restart(time);
         log("native pace guard: new settings selected, watching engine ticks again\n");
     }
+    pace_guard.fast=engine_pacing(time);
     static const char* const scene_names[]={"","field","world map","battle"};
     switch(pace_guard.scene(mode,time)){
     case NativePaceGuard::Event::enter:{
         // This kind of scene was too heavy earlier in the session.
-        pace_restore={display_settings.fps_setting,display_settings.wide,display_settings.atlas,true};
-        display_settings.select_fps(0);display_settings.wide=false;display_settings.atlas=false;
-        char line[160];snprintf(line,sizeof(line),"native pace guard: %s uses the original presentation; selected settings return in other scenes\n",scene_names[mode]);
+        pace_take(pace_scene_level[mode]?pace_scene_level[mode]:2);pace_guard.fast=false;
+        char line[160];snprintf(line,sizeof(line),"native pace guard: %s uses %s; selected settings return in other scenes\n",scene_names[mode],pace_level>=2?"the original presentation":"the game's own frame rate");
         log(line);can_present=false;last_mode=mode;return;
     }
     case NativePaceGuard::Event::leave:{
-        if(pace_restore.held){
-            display_settings.select_fps(pace_restore.fps_setting);
-            display_settings.wide=pace_restore.wide;display_settings.atlas=pace_restore.atlas;
-            pace_restore.held=false;
-        }
+        pace_give();pace_guard.fast=engine_pacing(time);
         char line[160];snprintf(line,sizeof(line),"native pace guard: %s uses the selected settings again\n",scene_names[mode]);
         log(line);can_present=false;last_mode=mode;return;
     }
     default:break;
     }
     const bool active=enabled&&!pace_original_selected();
-    const bool eligible=mode==last_mode&&!current.field_movie&&!retro_panel::is_open();
+    const bool eligible=mode==last_mode&&!current.field_movie&&!retro_panel::is_open()&&!idle;
     last_mode=mode;
+#ifdef GEO_NATIVE_CAPTURE
+    // A battle tick shown in two frames or in one is on time at that pace (engine_battle.h).
+    if(mode==3&&pace_guard.fast)interval*=engine_rate::battle::showing/4.;
+#endif
     const auto event=pace_guard.observe(mode,interval,time,active,eligible);
     if(event==NativePaceGuard::Event::none)return;
     char line[220];
     if(event==NativePaceGuard::Event::probe){
-        pace_restore={display_settings.fps_setting,display_settings.wide,display_settings.atlas,true};
-        display_settings.select_fps(0);display_settings.wide=false;display_settings.atlas=false;
-        snprintf(line,sizeof(line),"native pace guard: %.0f%% of engine ticks late (%u ticks, mean %.1f ms, mode %d, FPS setting %d, wide %d); testing original presentation\n",
-                 100*pace_guard.late_share,pace_guard.measured_ticks,1000*pace_guard.measured_average,mode,pace_restore.fps_setting,pace_restore.wide);
+        const int fps_setting=display_settings.fps_setting;const bool wide=display_settings.wide;
+        // The engine's 60 goes first: the widescreen picture stays if that was the whole cost.
+        pace_take(display_settings.engine?1:2);pace_guard.fast=false;
+        snprintf(line,sizeof(line),"native pace guard: %.0f%% of engine ticks late (%u ticks, mean %.1f ms, mode %d, FPS setting %d, wide %d); testing %s\n",
+                 100*pace_guard.late_share,pace_guard.measured_ticks,1000*pace_guard.measured_average,mode,fps_setting,wide,pace_level>=2?"original presentation":"the game's own frame rate");
     }else if(event==NativePaceGuard::Event::suspend){
-        snprintf(line,sizeof(line),"native pace guard: engine on time without mod work (%.0f%% late); original FPS and 4:3 kept in this kind of scene, F8 selects again\n",
+        if(NativePaceGuard::gameplay(pace_guard.probe_mode))pace_scene_level[pace_guard.probe_mode]=pace_level;
+        snprintf(line,sizeof(line),pace_level>=2?"native pace guard: engine on time without mod work (%.0f%% late); original FPS and 4:3 kept in this kind of scene, F8 selects again\n":
+                 "native pace guard: engine on time at its own frame rate (%.0f%% late); 60 FPS is left off in this kind of scene, F8 selects again\n",
                  100*pace_guard.late_share);
+    }else if(pace_level==1&&!deck_renderer&&pace_guard.late_share>=.5&&(display_settings.wide||display_settings.atlas)){
+        // Still late at the game's own frame rate: the rest of the mod's work is measured next.
+        pace_take(2);pace_guard.probe_again(time);
+        snprintf(line,sizeof(line),"native pace guard: still late at the game's own frame rate (%.0f%% late); testing original presentation\n",100*pace_guard.late_share);
     }else{
-        if(pace_restore.held){
-            display_settings.select_fps(pace_restore.fps_setting);
-            display_settings.wide=pace_restore.wide;display_settings.atlas=pace_restore.atlas;
-            pace_restore.held=false;
-        }
+        pace_give();pace_guard.fast=engine_pacing(time);
         snprintf(line,sizeof(line),"native pace guard: engine still late without mod work (%.0f%% late); selected settings restored\n",
                  100*pace_guard.late_share);
     }
@@ -3027,14 +3560,30 @@ static BOOL WINAPI swap_hook(HDC handle){
     if(inside||!wglGetCurrentContext()||(!loaded&&!initialize_gl())||
        GetCurrentThreadId()!=thread||wglGetCurrentContext()!=context)return real_swap(handle);
     clear_foreign_errors("the frame end");
+#ifdef GEO_NATIVE_CAPTURE
+    native_pose::guest_pages_begin_frame();
+    if(engine_rate::test)engine_rate::tick(game_mode(),now());
+    engine_rate::SwapExit engine_rate_exit;
+#endif
     if(!deck_renderer)track_display_refresh(handle,now());
     const bool direct_world=deck_renderer&&deck_world.active;
     const bool direct_complete=direct_world&&deck_world.scene&&deck_world.output;
     retro_panel::poll(WindowFromDC(handle),retro_ini_path.c_str(),display_settings.retro);
     array_shadow.valid=false;forget_fixed_state();
-    if(!deck_renderer){
-        initialize_capture_observers();
-        const double time=now();pace_check(time,last_swap?time-last_swap:0);
+    if(!deck_renderer)initialize_capture_observers();
+    if(!deck_renderer||display_settings.engine_ready){
+        // A battle that is loading draws nothing and keeps the game's own 15 ticks.
+        bool idle=false;
+#ifdef GEO_NATIVE_CAPTURE
+        idle=display_settings.engine&&game_mode()==3&&!engine_rate::battle::phase;
+#endif
+        const double time=now();pace_check(time,last_swap?time-last_swap:0,idle);
+    }
+    // Triple Triad advances 15 times per second and draws flat cards. Its loop is not one the
+    // engine route runs at 60, so its in-between frames come from the presentation path.
+    if(display_settings.engine){
+        const int wanted=game_mode()==card_transition::mode?60:0;
+        if(display_settings.fps!=wanted){display_settings.fps=wanted;can_present=false;}
     }
 #ifdef GEO_AUTOTEST
     test_input_poll();
@@ -3064,6 +3613,84 @@ static BOOL WINAPI swap_hook(HDC handle){
             if(deck_cadence.target!=target){deck_cadence.report();deck_cadence={};deck_cadence.target=target;}
             deck_cadence.source(deck_fixed_rate()?mode:0,t);
         }
+#ifdef GEO_NATIVE_CAPTURE
+        // With the engine drawing a battle four times per tick, what its
+        // menu code submits outside the engine's own pass (menus, names,
+        // numbers) only comes with the last of the four, and the messages
+        // that open its pass only with the first. The other frames of the
+        // tick show those same pieces again, whole, never mixed with newer ones.
+        engine_battle_capture=display_settings.engine&&engine_rate::test&&engine_rate::battle_stage>=2&&mode==3;
+        if(engine_rate::test&&engine_rate::battle_stage>=2){
+            static std::vector<Op> front,back;static unsigned layer_log=0,layer_added=0;
+            auto canvas=[](const Op& op){return op.target&&!op.clear&&std::abs(op.state.projection[0]-2.f/640)<.00001f;};
+            auto flat=[](const Op& op){
+                if(op.vertices.empty())return false;
+                for(const auto& v:op.vertices)if(!WideView::hud_vertex(v))return false;
+                return true;
+            };
+            const int phase=engine_rate::battle::phase;engine_rate::battle::phase=0;battle_phase_seen=phase;
+            // The first frame shown of a tick (its first quarter, unless the tick is shown in fewer frames).
+            const bool first=phase&&engine_rate::battle::first;
+            idle_frame=mode==3&&!phase;
+            battle_layer_ahead.clear();battle_layer_behind.clear();
+            auto& ops=building.ops;
+            const size_t begin=engine_rate::battle::draw_begin,end=engine_rate::battle::draw_end;
+            if(mode!=3||!building.valid||!phase||begin>end||end>ops.size()){front.clear();back.clear();battle_fx::moves.clear();if(mode!=3)battle_fx::reset();}
+            else{
+                {static int off=-1;if(off<0)off=GetFileAttributesA("FF8_geometry_nofx.enabled")!=INVALID_FILE_ATTRIBUTES;
+                 if(!off){const double began=engine_rate::stats?now():0;
+                     battle_fx::frame(ops,begin,end,phase,first,engine_rate::battle::serial,engine_rate::battle::blending,canvas);
+                     if(engine_rate::stats){const double took=now()-began;battle_fx_time+=took;battle_fx_worst=std::max(battle_fx_worst,took);}}}
+
+                size_t lead=begin;
+                while(lead<end&&(ops[lead].clear||(canvas(ops[lead])&&flat(ops[lead]))))++lead;
+                bool leading=false;for(size_t i=begin;i<lead;i++)leading|=!ops[i].clear;
+                bool trailing=false;for(size_t i=end;i<ops.size();i++)trailing|=canvas(ops[i]);
+                // Ahead of the engine's pass: a message's window, submitted with the tick's first frame.
+                bool opening=false;for(size_t i=0;i<begin;i++)opening|=canvas(ops[i]);
+                if(first){
+                    front.clear();
+                    for(size_t i=0;i<begin;i++)if(canvas(ops[i]))front.push_back(ops[i]);
+                    for(size_t i=begin;i<lead;i++)if(!ops[i].clear)front.push_back(ops[i]);
+                }
+                if(phase==4){
+                    // With the pieces goes the clearing of depth the engine does before them: without it the scene would cover them.
+                    back.clear();GLuint target=0;
+                    for(size_t i=end;i<ops.size();i++)if(canvas(ops[i])){target=ops[i].target;break;}
+                    if(target)for(size_t i=end;i<ops.size();i++)if(canvas(ops[i])||(ops[i].clear&&ops[i].target==target&&!(ops[i].clear&GL_COLOR_BUFFER_BIT)))back.push_back(ops[i]);
+                }
+                // Added only once the frame has been checked against the game's own picture.
+                if(!first&&!opening){
+                    // A message's text may be drawn in every frame; its window is not.
+                    battle_layer_ahead=front;
+                    if(leading)for(size_t i=begin;i<lead;i++){
+                        if(ops[i].clear)continue;
+                        battle_layer_ahead.erase(std::remove_if(battle_layer_ahead.begin(),battle_layer_ahead.end(),[&](const Op& kept){
+                            return !kept.vertices.empty()&&!ops[i].vertices.empty()&&kept.state.texture[0].id==ops[i].state.texture[0].id&&std::abs(kept.vertices[0].p[2]-ops[i].vertices[0].p[2])<1e-6f;
+                        }),battle_layer_ahead.end());
+                    }
+                }
+                if(phase!=4){
+                    // Pieces the engine lays over every frame by itself (the
+                    // tags that follow a model) are already here; the kept
+                    // batch brings the rest.
+                    battle_layer_behind=back;
+                    if(trailing)for(size_t i=end;i<ops.size();i++){
+                        if(!canvas(ops[i]))continue;
+                        // Same sheet at the same depth: the layer this frame draws for itself.
+                        battle_layer_behind.erase(std::remove_if(battle_layer_behind.begin(),battle_layer_behind.end(),[&](const Op& kept){
+                            return !kept.clear&&!kept.vertices.empty()&&!ops[i].vertices.empty()&&kept.state.texture[0].id==ops[i].state.texture[0].id&&std::abs(kept.vertices[0].p[2]-ops[i].vertices[0].p[2])<1e-6f;
+                        }),battle_layer_behind.end());
+                    }
+                }
+                {size_t at=begin;while(at<end&&ops[at].clear)++at;battle_layer_first=at;}
+                battle_layer_last=end;
+                layer_added+=!battle_layer_ahead.empty()||!battle_layer_behind.empty();
+            }
+            if(++layer_log%600==0&&engine_rate::stats){char line[96];snprintf(line,sizeof(line),"engine battle 2D layer repeated %u of 600 frames\n",layer_added);log(line);layer_added=0;}
+            if(layer_log%600==0&&engine_rate::stats&&(battle_fx::stat_pieces||battle_fx::stat_lost)){using namespace battle_fx;char line[280];snprintf(line,sizeof(line),"engine battle effect pieces %u in %u ticks: paired %u, by sheet alone %u, not found among the triangles %u | %.3f ms/frame, worst %.3f ms | kept whole %u, carried by neighbours %u\n",stat_pieces,stat_frames,stat_paired,stat_loose,stat_lost,battle_fx_time*1000/600,battle_fx_worst*1000,stat_held,stat_joined);log(line);stat_pieces=stat_paired=stat_loose=stat_lost=stat_frames=stat_held=stat_joined=0;battle_fx_time=battle_fx_worst=0;}
+        }
+#endif
         bool candidate=enabled&&!deck_needs_native_swap&&!native_deck_frame()&&building.valid&&building.started&&!building.ops.empty();
         // In 4:3 a native field can hand off to battle between two draws.
         // A partial battle capture cannot stand in for this native frame.
@@ -3125,6 +3752,27 @@ static BOOL WINAPI swap_hook(HDC handle){
         std::swap(reference_target,previous_reference);
 #endif
         checkpoint_outgoing=std::move(outgoing_draws);
+        {static int wanted=-1;static unsigned frames=0,dumps=0;
+            if(wanted<0)wanted=GetFileAttributesA("FF8_geometry_opsdump.enabled")!=INVALID_FILE_ATTRIBUTES;
+            if(wanted&&current.valid&&(mode==3?battle_phase_seen==4&&++frames%40==0:++frames%20==0)&&dumps<600){
+                if(FILE* out=fopen("FF8_ops.txt","a")){
+                    ++dumps;fprintf(out,"frame %u ops %zu w %d h %d layout %d mode %d\n",frames,current.ops.size(),current.w,current.h,current.layout(),mode);
+                    for(const auto& op:current.ops){
+                        float l=1e9f,r=-1e9f,t=1e9f,b=-1e9f,z0=1e9f,z1=-1e9f,w0=1e9f,w1=-1e9f;
+                        for(const auto& v:op.vertices){l=std::min(l,v.p[0]);r=std::max(r,v.p[0]);t=std::min(t,v.p[1]);b=std::max(b,v.p[1]);z0=std::min(z0,v.p[2]);z1=std::max(z1,v.p[2]);w0=std::min(w0,v.p[3]);w1=std::max(w1,v.p[3]);}
+                        const auto& st=op.state;
+                        fprintf(out," t%u c%x m%x v%zu vp %d,%d,%d,%d sc%d %d,%d,%d,%d p0 %.5f tex %u bl %d dep %d | x %.1f..%.1f y %.1f..%.1f z %.5f..%.5f w %.4f..%.4f | c %.2f %.2f %.2f %.2f u %.3f v %.3f sf %x df %x\n",op.target,op.clear,op.mode,op.vertices.size(),
+                            st.viewport[0],st.viewport[1],st.viewport[2],st.viewport[3],(int)st.scissor_on,st.scissor[0],st.scissor[1],st.scissor[2],st.scissor[3],st.projection[0],st.texture[0].id,(int)st.blend,(int)st.depth,l,r,t,b,z0,z1,w0,w1,
+                            op.vertices.empty()?0.f:op.vertices[0].c[0],op.vertices.empty()?0.f:op.vertices[0].c[1],op.vertices.empty()?0.f:op.vertices[0].c[2],op.vertices.empty()?0.f:op.vertices[0].c[3],
+                            op.vertices.empty()?0.f:op.vertices[0].uv[0][0],op.vertices.empty()?0.f:op.vertices[0].uv[0][1],(unsigned)st.src_rgb,(unsigned)st.dst_rgb);
+                        if(mode!=3&&op.target&&op.vertices.size()<=400&&op.vertices.size()>0){
+                            for(const auto& v:op.vertices)fprintf(out,"   %.1f,%.1f uv %.4f,%.4f c %.2f,%.2f,%.2f,%.2f\n",v.p[0],v.p[1],v.uv[0][0],v.uv[0][1],v.c[0],v.c[1],v.c[2],v.c[3]);
+                        }
+                    }
+                    fclose(out);
+                }
+            }
+        }
         if(enabled&&display_settings.wide&&mode==encounter_transition){
             int lines=480;
 #ifdef GEO_NATIVE_CAPTURE
@@ -3168,7 +3816,10 @@ static BOOL WINAPI swap_hook(HDC handle){
             // One endpoint per game swap. Keep the native wait and swap interval.
             if(measure_world&&pair){
                 native_endpoint=present_native_world();
-            }else if((display_settings.wide||(display_settings.atlas&&atlas_open))&&parity()){
+            }else if((display_settings.wide||(display_settings.atlas&&atlas_open)||(mode==3&&battle_phase_seen))&&parity()){
+                // A battle the engine draws four times per tick is shown from its own draws in 4:3
+                // as well: three of the four pictures the game composes lack its menus and numbers.
+                add_battle_layer();
                 replay(0,1,true);native_endpoint=true;
             }
         }else if(!native_endpoint&&candidate&&dt>=0.008&&dt<=0.15){
@@ -3583,12 +4234,17 @@ static bool draw_within_wait(DWORD milliseconds,bool game_limiter=false){
     pacing_callback=false;
     return true;
 }
+#ifndef GEO_NATIVE_CAPTURE
+namespace engine_rate {static bool swirl_now(){return false;}}
+#endif
 static VOID WINAPI sleep_hook(DWORD milliseconds){
+    if(GetCurrentThreadId()==thread&&engine_rate::swirl_now())return;
     if(!draw_within_wait(milliseconds))real_sleep(milliseconds);
 }
 #ifdef GEO_NATIVE_CAPTURE
 static void (__cdecl *native_delay_ms)(unsigned);
 static void __cdecl draw_within_delay(unsigned milliseconds){
+    if(GetCurrentThreadId()==thread&&engine_rate::swirl_now())return;
     // Widescreen still draws an endpoint at original FPS. Credit only the
     // measured layout work that overruns the game's own next deadline.
     if(deck_native_layout_wait&&!can_present&&loaded&&GetCurrentThreadId()==thread&&milliseconds&&milliseconds<=150){
@@ -3607,6 +4263,23 @@ static void __cdecl draw_within_delay(unsigned milliseconds){
         }
     }
     if(!draw_within_wait(milliseconds,true))native_delay_ms(milliseconds);
+}
+// The engine's two other entries to its delay.
+static void __cdecl plain_delay(unsigned milliseconds){
+    if(GetCurrentThreadId()==thread&&engine_rate::swirl_now())return;
+    native_delay_ms(milliseconds);
+}
+static void own_plain_delays(){
+    if(engine_layout!=&engine_layouts[0]||!native_delay_ms)return;
+    for(uint32_t rva:{0x15926b8u,0x159274bu}){
+        BYTE* site=(BYTE*)engine+rva;int32_t rel;DWORD protect,ignored;
+        if(!readable(site,5)||*site!=0xe8)continue;
+        memcpy(&rel,site+1,4);
+        if(site+5+rel!=(BYTE*)native_delay_ms||!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&protect))continue;
+        uint32_t displacement=(uintptr_t)&plain_delay-(uintptr_t)(site+5);
+        memcpy(site+1,&displacement,4);FlushInstructionCache(GetCurrentProcess(),site,5);
+        VirtualProtect(site,5,protect,&ignored);
+    }
 }
 static bool install_game_delay(){
     auto base=(BYTE*)engine;
@@ -3949,7 +4622,12 @@ static DWORD WINAPI initialize(void* module){
     // Retain the failed session when the player reopens the menu after a crash.
     MoveFileExW(L"FF8_geometry.log",L"FF8_geometry.previous.log",MOVEFILE_REPLACE_EXISTING);
     FILE*f=fopen("FF8_geometry.log","a");if(f){
-        fputs(deck_renderer?"FF8 Reborn Steam Deck - Original / 30 / 60 FPS, F8 opens live settings\n":
+        fputs(deck_renderer?
+#ifdef GEO_STEAM_DECK
+            "FF8 Reborn Steam Deck - Original / 60 FPS with the game engine at 60, F8 opens live settings\n":
+#else
+            "FF8 Reborn Windows, direct renderer - Original / 60 FPS with the game engine at 60, F8 opens live settings\n":
+#endif
             "FFVIII - indexed geometry, verified native source frames; F8 opens live settings\n",f);
         fclose(f);
     }
@@ -3994,6 +4672,12 @@ static DWORD WINAPI initialize(void* module){
     if(cache_check)log("diagnostic cache check enabled\n");
     foreign_error_test=GetFileAttributesA("FF8_geometry_foreign_error.enabled")!=INVALID_FILE_ATTRIBUTES;
     if(foreign_error_test)log("diagnostic foreign GL error at every game draw\n");
+#ifdef GEO_NATIVE_CAPTURE
+    engine_rate::load();
+    engine_rate_stats=engine_rate::stats;
+    display_settings.engine_ready=engine_rate::test&&!engine_rate::fixed;display_settings.engine_select=engine_rate::select;
+    display_settings.select_fps(display_settings.fps_setting);
+#endif
     const bool query_count=GetFileAttributesA("FF8_geometry_query_count.enabled")!=INVALID_FILE_ATTRIBUTES;
     slow_query_test=GetFileAttributesA("FF8_geometry_slow_queries.enabled")!=INVALID_FILE_ATTRIBUTES;
     if(query_count||slow_query_test){
@@ -4020,6 +4704,7 @@ static DWORD WINAPI initialize(void* module){
     stride_trace::enabled=DeleteFileA("FF8_geometry_stride_test.enabled")!=FALSE;
 #ifdef GEO_NATIVE_CAPTURE
     log(install_game_delay()?"native delay budget enabled\n":"native delay unchanged\n");
+    if(engine_rate::test)own_plain_delays();
     log(native_pose::install()?"native battle projection observer enabled\n":"native projection call unrecognized; observer disabled\n");
     log(native_pose::install_foot()?"world character projection observer enabled\n":"world character projection unavailable\n");
     {

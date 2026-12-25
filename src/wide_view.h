@@ -130,6 +130,118 @@ struct WideView {
     int menu_y=0;
     bool menu=false;
     std::array<int,4> result_viewport{};
+    // A wide picture shows more of the menu canvas than its 640 units. The
+    // panels are widened to that picture and every block of text, icons or
+    // images keeps its size and moves with the place it started at.
+    float menu_stretch=1,menu_squeeze=1;
+    std::unordered_map<const Op*,std::vector<float>> menu_moves;
+    std::unordered_set<const Op*> menu_sprites;
+    static bool menu_canvas_draw(const Op& op){
+        return op.target&&!op.clear&&!op.vertices.empty()&&std::abs(op.state.projection[0]-2.f/640)<.00001f;
+    }
+    void spread_menu(const Frame& frame,double scale,int half_width){
+        const float visible=float(frame.w/scale);
+        menu_squeeze=640/visible;
+        menu_stretch=std::clamp((visible*.5f-16)/half_width,1.f,1.5f);
+        outer_width=frame.w;
+        struct Piece {const Op* op;int first,count;Bounds box;int group;bool cursor;};
+        std::vector<Piece> pieces;
+        const float hold=std::numeric_limits<float>::quiet_NaN();
+        for(const auto& op:frame.ops){
+            if(!menu_canvas_draw(op)){
+                // Small sprites the Remaster adds to the finished page are
+                // widened with it by the final copy, so they are drawn narrower.
+                Bounds box;
+                if(op.target&&!op.clear&&op.mode==GL_TRIANGLES&&op.vertices.size()==6&&uses_texture(op.state)&&
+                   flat_rect(op.vertices.data(),box)&&!(box.l==-1&&box.r==1))menu_sprites.insert(&op);
+                continue;
+            }
+            auto& moves=menu_moves[&op];moves.assign(op.vertices.size(),hold);
+            const int step=op.mode==GL_TRIANGLES&&op.vertices.size()%6==0?6:op.mode==GL_LINES&&op.vertices.size()%2==0?2:int(op.vertices.size());
+            const bool keyed=op.state.blend&&op.state.src_rgb==GL_SRC_ALPHA;
+            for(int i=0;i+step<=int(op.vertices.size());i+=step){
+                const Vertex* q=op.vertices.data()+i;
+                Bounds box{q[0].p[0],q[0].p[0],q[0].p[1],q[0].p[1]};float u=q[0].uv[0][0],v=q[0].uv[0][1];
+                for(int j=1;j<step;j++){
+                    box.l=std::min(box.l,q[j].p[0]);box.r=std::max(box.r,q[j].p[0]);
+                    box.t=std::min(box.t,q[j].p[1]);box.b=std::max(box.b,q[j].p[1]);
+                    u=std::min(u,q[j].uv[0][0]);v=std::min(v,q[j].uv[0][1]);
+                }
+                // Window borders and fills, and anything that spans the canvas, are widened.
+                const bool window=step==6&&uses_texture(op.state)&&!keyed&&
+                    ((u>=.125f&&u<.375f&&v<.1875f)||(u<.01f&&v>=.375f&&v<.625f));
+                if(window||box.r-box.l>=400)continue;
+                // The pointing hand follows what it points at and never leads it.
+                const bool cursor=step==6&&std::abs(box.r-box.l-40)<.5f&&std::abs(box.b-box.t-32)<.5f&&u>.8f&&u<.82f&&v<.01f;
+                pieces.push_back({&op,i,step,box,int(pieces.size()),cursor});
+            }
+        }
+        std::vector<int> order(pieces.size());
+        for(size_t i=0;i<order.size();i++)order[i]=int(i);
+        std::sort(order.begin(),order.end(),[&](int a,int b){return pieces[a].box.l<pieces[b].box.l;});
+        auto root=[&](int i){while(pieces[i].group!=i)i=pieces[i].group=pieces[pieces[i].group].group;return i;};
+        for(size_t a=0;a<order.size();a++){
+            const Bounds& x=pieces[order[a]].box;
+            for(size_t b=a+1;b<order.size();b++){
+                const Bounds& y=pieces[order[b]].box;
+                if(y.l>x.r+10)break;
+                // What a list clips stays apart from what points at it from outside.
+                const auto& sx=pieces[order[a]].op->state;const auto& sy=pieces[order[b]].op->state;
+                if(sx.scissor_on!=sy.scissor_on||memcmp(sx.scissor,sy.scissor,sizeof(sx.scissor)))continue;
+                if(pieces[order[a]].cursor||pieces[order[b]].cursor)continue;
+                const float rows=std::min(x.b,y.b)-std::max(x.t,y.t),columns=std::min(x.r,y.r)-std::max(x.l,y.l);
+                const float height=std::min(x.b-x.t,y.b-y.t),width=std::min(x.r-x.l,y.r-y.l);
+                // Neighbours on a line, or lines stacked into a paragraph or a list column.
+                const bool aligned=std::abs(x.l-y.l)<.5f||std::abs(x.r-y.r)<.5f||std::abs(x.l+x.r-y.l-y.r)<1;
+                (void)width;
+                if((rows>=height*.5f&&rows>0)||(aligned&&columns>0&&rows>=-3))
+                    pieces[root(order[a])].group=root(order[b]);
+            }
+        }
+        std::unordered_map<int,Bounds> blocks;
+        for(size_t i=0;i<pieces.size();i++){
+            auto found=blocks.find(root(int(i)));const Bounds& box=pieces[i].box;
+            if(found==blocks.end())blocks[root(int(i))]=box;
+            else{auto& block=found->second;block.l=std::min(block.l,box.l);block.r=std::max(block.r,box.r);}
+        }
+        for(size_t i=0;i<pieces.size();i++){
+            const Bounds& block=blocks[root(int(i))];
+            const float anchor=block.r-block.l>=320?(block.l+block.r)*.5f:block.l;
+            // What the game parks beside its canvas stays out of the wider picture.
+            const Bounds& box=pieces[i].box;
+            const float move=box.r<=0?-4096.f:box.l>=640?4096.f:(menu_stretch-1)*(anchor-320);
+            float chosen=move;
+            if(pieces[i].cursor){
+                float nearest=1e9f;
+                for(size_t k=0;k<pieces.size();k++){
+                    const Bounds& other=pieces[k].box;
+                    if(pieces[k].cursor||std::min(box.b,other.b)-std::max(box.t,other.t)<=0||other.l<box.r-10||other.l>box.r+16||other.l-box.r>=nearest)continue;
+                    const Bounds& led=blocks[root(int(k))];
+                    nearest=other.l-box.r;chosen=(menu_stretch-1)*((led.r-led.l>=320?(led.l+led.r)*.5f:led.l)-320);
+                }
+            }
+            auto& moves=menu_moves[pieces[i].op];
+            for(int j=0;j<pieces[i].count;j++)moves[pieces[i].first+j]=chosen;
+        }
+    }
+    const Vertex* menu_layout(const Op& op,const Vertex* vertices,std::vector<Vertex>& result) const {
+        if(menu_stretch<=1)return vertices;
+        const auto found=menu_moves.find(&op);
+        if(found==menu_moves.end()){
+            if(!menu_sprites.count(&op))return vertices;
+            result.assign(vertices,vertices+op.vertices.size());
+            float l=result[0].p[0],r=l;
+            for(const auto& v:result){l=std::min(l,v.p[0]);r=std::max(r,v.p[0]);}
+            for(auto& v:result)v.p[0]=(l+r)*.5f+(v.p[0]-(l+r)*.5f)*menu_squeeze;
+            return result.data();
+        }
+        result.assign(vertices,vertices+op.vertices.size());
+        for(size_t i=0;i<result.size();i++){
+            const float move=found->second[i];
+            result[i].p[0]=std::isnan(move)?320+(result[i].p[0]-320)*menu_stretch:result[i].p[0]+move;
+        }
+        return result.data();
+    }
     bool menu_composite(const Op& op)const{
         return centered_menu_composite(op,drawable_width,drawable_height);
     }
@@ -139,7 +251,8 @@ struct WideView {
     int map_right=0;
     const Op* full_map=nullptr;
     int atlas_width=0;
-    int command_right=244;
+    // Where the name and HP column of the right-hand group begins.
+    static constexpr int name_column=436;
     bool corner_hud=false;
     bool summon_hud=false;
     bool countdown_hud=false;
@@ -170,6 +283,8 @@ struct WideView {
             const double scale=std::min(double(frame.h)/(bottom-top),double(frame.w)/(2*half_width));
             menu=true;outer_width=int(std::lround(640*scale));outer_height=int(std::lround(480*scale));
             menu_y=int(std::lround(frame.h*.5-(480-(top+bottom)*.5)*scale));
+            if(frame.opening!=Frame::Opening::white_title&&
+               frame.opening!=Frame::Opening::black_title&&outer_width<frame.w)spread_menu(frame,scale,half_width);
             return;
         }
         if(frame.ops.empty())return;
@@ -235,8 +350,6 @@ struct WideView {
                 inspect_battle_hud(op);
                 if(hud_clip(op.state)!=1)continue;
                 corner_hud=true;
-                const int x=int(std::lround(640.*op.state.scissor[0]/scene_width));
-                if(x<436)command_right=std::max(command_right,x);
             }
             if(centered_gauge)corner_hud=false;
         }
@@ -355,7 +468,9 @@ struct WideView {
             return known;
         const int x=int(std::lround(640.*s.scissor[0]/scene_width));
         const int end=int(std::lround(640.*(s.scissor[0]+s.scissor[2])/scene_width));
-        const int side=x>=32&&x<240&&end<=command_right?-1:x>=436&&end<=640?1:0;
+        // Every window left of the name column belongs to the left group, the NAME window
+        // next to TARGET included: split apart, they would uncover what they hide.
+        const int side=x>=32&&x<name_column&&end<=name_column?-1:x>=name_column&&end<=640?1:0;
         if(!side)return 0;
         // Page slides can use a tall scissor. Check that the clipped draw
         // belongs to one lower HUD panel and use that anchor for both.
@@ -402,7 +517,7 @@ struct WideView {
            std::abs(q[0].uv[0][1]-.5f)<.001f&&
            (q[0].uv[0][0]>.999f||std::abs(q[0].uv[0][0]-.125f)<.001f))return 0;
         if(t>=344&&l>=436)return 1;
-        if(t>=296&&r<=command_right)return -1;
+        if(t>=296&&r<=name_column)return -1;
         return 0;
     }
 
@@ -821,6 +936,20 @@ struct WideView {
         if(edited){count=(GLsizei)result.size();return result.data();}
         return vertices;
     }
+    // A flat plane of tiles laid from the picture's left edge past its right
+    // one (the Scan screen's grid). The wide picture also shows what lies left
+    // of the native edge, so the plane is centred on the picture instead.
+    float tiled_plane_shift(const Op& op) const {
+        if(!battle||horizontal>=1||op.clear||op.mode!=GL_TRIANGLES||op.vertices.size()<24||op.vertices.size()%6)return 0;
+        const float z=op.vertices.front().p[2];
+        if(z<=.004f)return 0;
+        float l=1e9f,r=-1e9f;
+        for(const auto& v:op.vertices){
+            if(std::abs(v.p[3]-1.f)>.002f||v.p[2]!=z)return 0;
+            l=std::min(l,v.p[0]);r=std::max(r,v.p[0]);
+        }
+        return std::abs(l)<=.5f&&r>641?(r-640)*.5f:0;
+    }
     void apply_output(const State& s,int y) const {
         const int x=(drawable_width-outer_width)/2;
         glViewport(x,y,outer_width,outer_height);
@@ -836,6 +965,18 @@ struct WideView {
         const State&s=op.state;
         if(menu){
             if(menu_composite(op))apply_output(s,menu_y);
+            else if(menu_stretch>1&&menu_canvas_draw(op)){
+                float projection[16];memcpy(projection,s.projection,sizeof(projection));
+                for(int k=0;k<16;k+=4)projection[k]*=menu_squeeze;
+                glMatrixMode(GL_PROJECTION);glLoadMatrixf(projection);
+                if(s.scissor_on&&(s.scissor[0]>s.viewport[0]||s.scissor[2]<s.viewport[2])){
+                    // A clipped list belongs to a window, so its clip widens with it.
+                    const float unit=s.viewport[2]/640.f,center=s.viewport[0]+s.viewport[2]*.5f;
+                    auto place=[&](float x){return center+(x-center)*menu_stretch*menu_squeeze;};
+                    const int left=int(std::floor(place(float(s.scissor[0])))),right=int(std::ceil(place(float(s.scissor[0]+s.scissor[2]))));
+                    (void)unit;glScissor(left,s.scissor[1],right-left,s.scissor[3]);
+                }
+            }
             return;
         }
         if(!op.target&&s.viewport[2]==inner_width&&s.viewport[3]==drawable_height){
@@ -855,6 +996,7 @@ struct WideView {
             projection[12]+=shift;
         }
 
+        projection[12]-=tiled_plane_shift(op)*projection[0];
         glMatrixMode(GL_PROJECTION);glLoadMatrixf(projection);
         if(s.scissor_on&&(s.scissor[0]!=0||s.scissor[2]!=scene_width)){
             // Some native clips use an inclusive last pixel. Compressing a

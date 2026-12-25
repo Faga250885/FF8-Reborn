@@ -12,9 +12,15 @@ The outputs are `dist/FF8-Reborn-Setup.exe` for Windows, `dist/FF8-Reborn-Deck-S
 
 The renderer and filter are in `src/`. The setup window and installation checks are in `installer/`. Steam ownership is checked using the game's initialized Steam session. [Steamworks ownership API](https://partner.steamgames.com/doc/api/ISteamApps#GetAppOwner).
 
+## Renderer builds
+
+Both channels use the direct renderer and the engine-rate code in `src/engine_rate.h` and `src/engine_battle.h`. The Windows renderer is built with `-DGEO_NATIVE_CAPTURE -DGEO_DIRECT_RENDERER`; the Steam Deck renderer with `-DGEO_NATIVE_CAPTURE -DGEO_STEAM_DECK -march=znver2 -ffp-contract=off`. The 60 FPS option runs the game's own loops at 60 ticks per second on the EFIGS engine. To log its statistics once per second, create an empty file named `FF8_geometry_engine60_stats.enabled` next to `FFVIII.exe`.
+
+Other diagnostic markers, each read once when the game starts: `FF8_geometry_nofx.enabled` leaves spell effects at the engine's 15 steps per second, `FF8_geometry_noweapon.enabled` and `FF8_geometry_noextras.enabled` leave weapons or extra battle models out of the in-between frames, and `FF8_geometry_ring.enabled` keeps the last presented frames in memory and writes them to `FF8_ring_*.bin` when a file named `FF8_ring_dump` appears. A file named `FF8_geometry_engine60.enabled` containing three numbers (field, world map and battle stages, `3 2 2` for the shipped behaviour and `0 0 0` to turn the engine route off) fixes the stages for a test and overrides the menu.
+
 ## Publish an in-game update
 
-1. Set the channel's release tag and increase its build number in `src/update_version.h`. Windows uses stable tags such as `v1.4.0`. Steam Deck uses tags such as `v1.4.0-deck.1`. Each channel compares its own build numbers.
+1. Set the channel's release tag and increase its build number in `src/update_version.h`. Windows uses stable tags such as `v1.5.0`. Steam Deck uses tags such as `v1.5.0-deck.1`. Each channel compares its own build numbers.
 2. Run the build script. It creates the regular installers, a renderer for each channel and two small feeds in `dist/updates/`.
 3. Upload the installer and the matching `FF8-Reborn-windows.dll` or `FF8-Reborn-deck.dll` to the release for that exact tag. Keep published assets immutable. Verify their SHA-256 digests against the build.
 4. After the assets are downloadable, copy the matching `windows.txt` or `deck.txt` from `dist/updates/` into `updates/` and publish it on `main`.
@@ -42,7 +48,7 @@ foreach ($file in Get-ChildItem tests -Filter '*.cpp') {
     if ($LASTEXITCODE) { throw "$test failed" }
 }
 foreach ($test in 'frame_rate_settings','motion_settings') {
-    zig c++ -target x86-windows-gnu -std=c++17 -O2 -UNDEBUG "-I$GlewInclude" "tests/$test.cpp" -o "dist/windows-$test.exe" @libs
+    zig c++ -target x86-windows-gnu -std=c++17 -O2 -UNDEBUG -DGEO_DIRECT_RENDERER "-I$GlewInclude" "tests/$test.cpp" -o "dist/windows-$test.exe" @libs
     if ($LASTEXITCODE) { throw "Windows $test build failed" }
     & "./dist/windows-$test.exe"
     if ($LASTEXITCODE) { throw "Windows $test failed" }
