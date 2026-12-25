@@ -174,6 +174,7 @@ static void draw_textures(Canvas& c,int selected,const TextureView& view){
     switch(view.state){
     case texture_installed:lstrcpynW(value,menu_locale::text(display_settings.hd_textures?L"On":L"Off"),int(std::size(value)));break;
     case texture_absent:lstrcpynW(value,menu_locale::text(L"Download"),int(std::size(value)));break;
+    case texture_update:lstrcpynW(value,menu_locale::text(L"Download update"),int(std::size(value)));break;
     case texture_downloading:case texture_verifying:swprintf(value,std::size(value),L"%d%%",view.percent);break;
     case texture_paused:swprintf(value,std::size(value),L"%ls · %d%%",menu_locale::text(L"Paused"),view.percent);break;
     case texture_error:lstrcpynW(value,menu_locale::text(L"Download failed"),int(std::size(value)));colour=warning;break;
@@ -202,6 +203,7 @@ static std::wstring texture_help(const TextureView& view){
         return menu_locale::format(L"Download paused at {}. Enter / A resumes it.",text);
     case texture_verifying:return menu_locale::text(L"Checking the downloaded file and its checksum.");
     case texture_installed:return menu_locale::text(L"Sharper textures for all 3D. Changes apply as new areas load.");
+    case texture_update:return menu_locale::text(L"Sharper textures for all 3D. Optional download.");
     default:
         return view.total_kib?menu_locale::format(L"Sharper textures for all 3D. Optional download of {}.",gigabytes(view.total_kib)):
                               menu_locale::text(L"Sharper textures for all 3D. Optional download.");

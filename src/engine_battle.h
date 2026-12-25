@@ -541,11 +541,13 @@ static void __cdecl draw(void* cpu){
     const double entered=now(),logic=left_at>0&&entered-left_at<.5?std::max(0.,entered-left_at-(real_swap_seconds-left_swap)):0;
     // Another battle, or this one after a pause, starts from four again.
     if(entered-left_at>=.5){frames_per_tick=4;over_ticks=under_ticks=0;}
-    const int shown=frames_per_tick,stride=4/shown;double work=-real_swap_seconds;const unsigned late_before=late_frames;
-    if(shown<4)++stat_reduced;
+    // With the game's speed-up on, a tick lasts a third as long and is shown in one frame.
+    const bool fast=boosted();
+    const int shown=fast?1:frames_per_tick,stride=4/shown;double work=-real_swap_seconds;const unsigned late_before=late_frames;
+    if(shown<4&&!fast)++stat_reduced;
     showing=shown;
     for(int k=stride;k<=4;k+=stride){
-        wait_frame(15.*shown);
+        wait_frame(fast?45.:15.*shown);
         const double began=now();
         if(g)render(cpu,entry-0x100,list,*g,p,k/4.f,pool_top,scratch_end);
         if(k==4)for(auto it=live.rbegin();it!=live.rend();++it)store(it->address,it->bytes.data(),it->bytes.size());
@@ -561,7 +563,7 @@ static void __cdecl draw(void* cpu){
     // Three ticks in a row whose frames came late halve the frames (a late tick or two is a file
     // being read, not the scene). Four ticks in which twice as many would have fitted, by what
     // each frame cost, bring them back.
-    {
+    if(!fast){
         work+=real_swap_seconds;
         const double tick=1./15,each=std::max(0.,work)/shown;const unsigned late=late_frames-late_before;
         if(shown>1&&late>=(unsigned)std::max(1,shown-1)){under_ticks=0;if(++over_ticks>=3){frames_per_tick=shown/2;over_ticks=0;}}
@@ -597,6 +599,11 @@ static void (__cdecl *color_original)(void*);
 template<int N> static void __cdecl step(void* cpu){
     if(battle_stage<2){original[N](cpu);return;}
     count=rd32(reg(cpu,0x2c)+4);
+    if(boosted()){
+        // The game's speed-up: its swirl takes a step every 11 ms. Whole steps, 90 a second, the counter left to the game.
+        wait_frame(90.);fraction=0;fine=2*count+2;++frames;stepped_at=now();
+        original[N](cpu);return;
+    }
     if(fine/2!=count)fine=2*count;
     wait_frame(60.);
     fraction=(fine&1)*.5f;
