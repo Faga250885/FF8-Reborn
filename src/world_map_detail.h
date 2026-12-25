@@ -55,7 +55,7 @@ static bool native_atlas_possible(){
         native_atlas_view=-1;
 #ifdef GEO_NATIVE_CAPTURE
         int view=-1;
-        if(engine&&native_pose::fetch(0xc75cf8,&view,sizeof(view))&&view>=0&&view<=3)
+        if(engine&&native_pose::fetch(engine_layout->map_view,&view,sizeof(view))&&view>=0&&view<=3)
             native_atlas_view=view;
 #endif
     }

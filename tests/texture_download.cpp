@@ -61,7 +61,8 @@ static void on_read(){
 }
 
 static const std::wstring list_path=L"/Faga250885/FF8-Reborn/main/updates/textures.txt";
-static const std::wstring release=L"/Faga250885/FF8-Reborn/releases/download/textures-7/";
+static std::wstring release=L"/Faga250885/FF8-Reborn/releases/download/textures-7/";
+static unsigned pack_number=7;
 static std::vector<unsigned char> content[texture_feed::file_count];
 static std::wstring asset(unsigned file,unsigned index){
     wchar_t digits[8];swprintf(digits,std::size(digits),L".%03u",index);
@@ -71,7 +72,8 @@ static std::wstring asset(unsigned file,unsigned index){
 static void publish(unsigned char seed){
     served.clear();
     const size_t piece=1u<<20,sizes[]={100,2*piece+piece/2,10,piece+1};
-    std::string list="FF8-Reborn-textures-1\n7\n1048576\n",hashes;
+    release=L"/Faga250885/FF8-Reborn/releases/download/textures-"+std::to_wstring(pack_number)+L"/";
+    std::string list="FF8-Reborn-textures-1\n"+std::to_string(pack_number)+"\n1048576\n",hashes;
     for(unsigned file=0;file<texture_feed::file_count;++file){
         content[file].resize(sizes[file]);
         for(size_t i=0;i<sizes[file];++i)content[file][i]=static_cast<unsigned char>(seed+file*31+i*7+(i>>9));
@@ -101,7 +103,7 @@ static void clean(){
     DeleteFileW(texture_pack::record_path().c_str());DeleteFileW((texture_pack::folder+L"FF8_texhd.txt").c_str());
     hd_pack_installed=false;hd_refresh=false;
     texture_pack::state=texture_absent;texture_pack::received_kib=0;texture_pack::total_kib=0;
-    texture_pack::busy=false;texture_pack::wanted=false;texture_pack::stop=false;
+    texture_pack::busy=false;texture_pack::wanted=false;texture_pack::stop=false;texture_pack::have=0;texture_pack::outdated=false;
     requested.clear();damage_once.clear();damage_always.clear();pause_in.clear();free_space=1ull<<40;
 }
 // What the worker does for one press of Enter / A, on this thread.
@@ -118,7 +120,7 @@ static void complete(const char* what){
     }
     demand(!exists(texture_pack::record_path()),what);
     const auto receipt=on_disk(texture_pack::folder+L"FF8_texhd.txt");
-    demand(std::string(receipt.begin(),receipt.end())=="FF8-Reborn-textures-1\n7\n",what);
+    demand(std::string(receipt.begin(),receipt.end())=="FF8-Reborn-textures-1\n"+std::to_string(pack_number)+"\n",what);
     demand(texture_pack::installed(),what);
 }
 }
@@ -195,7 +197,44 @@ int main(){
     clean();texture_pack::attempt();
     demand(texture_pack::status()==texture_absent,"a failed size request stays silent");
 
+    // A newer pack is published while pack 7 is installed: the row offers it, the old pack stays in
+    // use, and only the piece that changed is downloaded.
+    clean();served.clear();publish(1);press();
+    complete("pack 7 installed");
+    const auto old_large=content[1];
+    texture_pack::state=texture_absent;texture_pack::have=0;texture_pack::setup_state();
+    demand(texture_pack::status()==texture_installed&&texture_pack::have==7,"installed pack and its number read at start");
+    pack_number=8;publish(1);
+    content[1][1048576+5]^=0x40;       // inside the second piece of the large file
+    {
+        std::vector<unsigned char> bytes(content[1].begin()+1048576,content[1].begin()+2*1048576);
+        std::string list(served[list_path].begin(),served[list_path].end());
+        std::vector<unsigned char> before(old_large.begin()+1048576,old_large.begin()+2*1048576);
+        // The first two pieces of that file hold the same bytes: the second of the two equal lines.
+        const std::string was=::update_slots::sha256(before.data(),before.size());
+        const size_t at=list.find(was,list.find(was)+1);
+        demand(at!=list.npos,"hash of the piece in the list");
+        list.replace(at,64,::update_slots::sha256(bytes.data(),bytes.size()));
+        served[list_path].assign(list.begin(),list.end());served[asset(1,1)]=std::move(bytes);
+    }
+    requested.clear();hd_refresh=false;texture_pack::attempt();
+    demand(texture_pack::status()==texture_update&&hd_pack_installed&&requested.size()==1,"newer pack offered, nothing fetched");
+    demand(on_disk(texture_pack::file(1,false))==old_large,"old pack untouched");
+    // Paused before the changed piece: the old pack is still the one in use.
+    requested.clear();pause_in=asset(1,1);press();
+    demand(texture_pack::status()==texture_paused&&hd_pack_installed&&on_disk(texture_pack::file(1,false))==old_large,"update paused, old pack in use");
+    texture_pack::state=texture_absent;texture_pack::setup_state();
+    demand(texture_pack::status()==texture_paused&&hd_pack_installed,"a paused update is found at the next start");
+    requested.clear();hd_refresh=false;press();
+    complete("updated pack");
+    demand(requested.size()==2&&requested[1]==asset(1,1),"only the changed piece downloaded");
+    demand(texture_pack::have==8&&!texture_pack::outdated,"number of the new pack");
+    // Asking again with the same list: nothing to do.
+    requested.clear();texture_pack::attempt();
+    demand(texture_pack::status()==texture_installed&&requested.size()==1,"up to date");
+    pack_number=7;
+
     clean();
     RemoveDirectoryW(name);
-    puts("Texture download: whole, paused and resumed, damaged pieces, a changed list and a full disk OK");
+    puts("Texture download: whole, paused and resumed, damaged pieces, a changed list, a full disk and a newer pack OK");
 }
