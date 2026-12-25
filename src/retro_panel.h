@@ -6,7 +6,7 @@ static bool open=false,dirty=false,failed=false;
 enum class CloseChoice { Save, Discard, KeepEditing };
 static bool confirm_close=false;
 static CloseChoice close_choice=CloseChoice::KeepEditing;
-enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, RowCount };
+enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, Textures, RowCount };
 enum class Section { Display, ScreenFilter, MenuSettings };
 static constexpr Section sections[]={Section::Display,Section::ScreenFilter,Section::MenuSettings};
 static Section page=Section::Display;
@@ -33,6 +33,14 @@ static void (*update_detail)(wchar_t* text,size_t capacity)=nullptr;
 static void (*update_bytes)(unsigned& received,unsigned& total)=nullptr;
 static bool (*close_for_update)()=nullptr;
 static bool update_choice_open=false,update_choice_seen=false,close_update_now=false,update_close_failed=false;
+// The optional pack of sharper textures (texture_pack.h): fetched, paused and resumed from its
+// row; once it is next to the game the row turns the textures on and off.
+enum TextureState { texture_absent, texture_checking, texture_downloading, texture_paused,
+                    texture_verifying, texture_installed, texture_error };
+static TextureState (*texture_status)()=nullptr;
+static void (*texture_action)()=nullptr;
+static void (*texture_detail)(wchar_t* text,size_t capacity)=nullptr;
+static void (*texture_progress)(unsigned& received_kib,unsigned& total_kib)=nullptr;
 static bool update_actionable(UpdateState state){
     return state==update_idle||state==update_current||state==update_available||state==update_error||state==update_ready;
 }
@@ -75,7 +83,7 @@ static int preset(const RetroSettings& s) {
     }
     return s.mode==1?profile_count:profile_count+1;
 }
-static constexpr Row display_order[]={Aspect,FPS,Map,Sides,Counter,ReportBug,ModUpdate,InstalledVersion};
+static constexpr Row display_order[]={Aspect,FPS,Map,Sides,Counter,Textures,ReportBug,ModUpdate,InstalledVersion};
 static constexpr Row filter_order[]={Profile,Lines,Pixels,Edges,Dither,MotionBlur,Scan,Mask,Glow,TVSimulation,TVScreen,PhosphorStrength,PhosphorSharpness,Restore,SaveCustom};
 static constexpr Row menu_order[]={MenuSize,MenuShortcut,PreviousFilterShortcut,NextFilterShortcut};
 static_assert(std::size(display_order)+std::size(filter_order)+std::size(menu_order)==RowCount,"every available setting must be reachable");
@@ -277,6 +285,8 @@ static bool save_file(const wchar_t* path,const RetroSettings& value,int selecte
         if(ok)ok=number(temp,L"Menu",L"ScalePercent",display_value);
     }else if(display_row>=MenuShortcut&&display_row<=NextFilterShortcut){
         if(ok)ok=number(temp,L"Menu",shortcuts[display_row-MenuShortcut].key,display_value);
+    }else if(display_row==Textures){
+        if(ok)ok=number(temp,L"Display",L"HDTextures",display_value);
     }else if(display_row>=0){
         static const wchar_t* const keys[]={L"Atlas",L"Wide",L"FPS",L"FieldSides",L"FPSCounter"};
         if(ok)ok=number(temp,L"Display",keys[display_row-Map],display_value);
@@ -410,6 +420,14 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
         if(activate&&report_action)report_action();
         return;
     }
+    if(row==Textures){
+        const auto state=texture_status?texture_status():texture_absent;
+        if(state==texture_installed){
+            const int value=!display_settings.hd_textures;
+            if(persist(path,s,active_profile,-1,Textures,value)){display_settings.hd_textures=value!=0;hd_refresh.store(true);}
+        }else if(activate&&texture_action)texture_action();
+        return;
+    }
     const int step=key==VK_LEFT?-1:1;
     if(row==MenuSize){
         const int size=activate?100:std::clamp(display_settings.menu_scale+step*DisplaySettings::menu_scale_step,
@@ -519,7 +537,8 @@ static LRESULT CALLBACK window_proc(HWND window,UINT msg,WPARAM wp,LPARAM lp,UIN
     }else if(wp<256 && (msg==WM_KEYUP || msg==WM_SYSKEYUP) && claimed[wp]){
         claimed[wp]=false;
         return 0;
-    }else if(msg==WM_KEYDOWN && wp<256 && current && focused(window) && panel_key((UINT)wp)){
+    }else if(msg==WM_KEYDOWN && wp<256 && current && (focused(window)||accessibility_test) && panel_key((UINT)wp)){
+        // A test run (FF8_geometry_test_input.enabled) drives the panel behind other windows.
         const bool repeat=(lp & (LPARAM(1)<<30))!=0;
         // A press already delivered to GLFW keeps its corresponding release.
         if(repeat && !claimed[wp])return 0;

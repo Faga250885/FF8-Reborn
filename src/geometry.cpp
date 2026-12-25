@@ -28,6 +28,7 @@
 #include <winhttp.h>
 #include "update_feed.h"
 #include "update_slots.h"
+#include "texture_feed.h"
 #endif
 
 // Geometry replay, never optical flow. All GL work stays on the game's thread.
@@ -88,6 +89,8 @@ struct DisplaySettings {
     std::atomic<int> previous_filter_shortcut{controller_bindings::previous};
     std::atomic<int> next_filter_shortcut{controller_bindings::next};
     bool wide=true,atlas=true,field_sides=true;
+    // The pack of sharper textures, where it is next to the game.
+    bool hd_textures=true;
     RetroSettings retro;
     void select_fps(int setting){
         fps_setting=setting?60:0;
@@ -98,6 +101,9 @@ struct DisplaySettings {
     void monitor_refresh(unsigned hz){monitor_target=hz>=119?120:hz>=89?90:hz>=59||hz<=1?60:30;}
     void load(const wchar_t* path);
 } static display_settings;
+// Whether the pack of sharper textures is complete next to the game, and a request for the
+// drawing thread to open or close it: the menu and the download both ask.
+static std::atomic<bool> hd_pack_installed{false},hd_refresh{false};
 static bool deck_fixed_rate(){return deck_renderer&&(display_settings.fps==30||display_settings.fps==60);}
 static bool deck_recovery_scene(int mode){
     return deck_fixed_rate()&&(mode==3||((mode==1||mode==2)&&display_settings.fps==60));
@@ -113,6 +119,7 @@ void DisplaySettings::load(const wchar_t* path){
     wide=GetPrivateProfileIntW(L"Display",L"Wide",1,path)!=0;
     atlas=GetPrivateProfileIntW(L"Display",L"Atlas",1,path)!=0;
     field_sides=GetPrivateProfileIntW(L"Display",L"FieldSides",1,path)!=0;
+    hd_textures=GetPrivateProfileIntW(L"Display",L"HDTextures",1,path)!=0;
     fps_counter=std::clamp(int(GetPrivateProfileIntW(L"Display",L"FPSCounter",0,path)),0,3);
     const int scale=std::clamp(int(GetPrivateProfileIntW(L"Menu",L"ScalePercent",100,path)),min_menu_scale,max_menu_scale);
     menu_scale=((scale+menu_scale_step/2)/menu_scale_step)*menu_scale_step;
@@ -122,6 +129,7 @@ void DisplaySettings::load(const wchar_t* path){
 }
 #ifdef GEO_NATIVE_CAPTURE
 #include "update_menu.h"
+#include "texture_pack.h"
 #endif
 #include "bug_report.h"
 static HGLRC context;
@@ -721,77 +729,33 @@ static void invalidate_texture(GLenum target){
 }
 // Experiment (texture sharpness): with the marker FF8_geometry_texdump.enabled every picture the
 // game uploads is written once, by its content, to the folder FF8_texdump, with a line in
-// index.txt saying where it was seen. With the marker FF8_geometry_texhd.enabled, a picture whose
-// content has a file in the folder FF8_texhd (<content>_<width>x<height>.raw, four channels in
-// the order of the upload) is uploaded from that file instead, at the file's size.
+// index.txt saying where it was seen. With the marker FF8_geometry_texhd.enabled, a 256x256 page
+// whose first columns have a file in the folder FF8_texhd (<content>_w<columns>_<width>x<height>.raw,
+// four channels in the order of the upload) is uploaded from that file instead, at the file's
+// size. The content is told by the colours at five bits a channel, as the game's files hold
+// them, and by the first columns alone, because the last page of a texture ends with whatever
+// else is in the game's video memory.
+static bool native_texture_filter(GLuint program);
+static GLint tracked_program();
 namespace texture_dump {
 static int game_mode_now();
 static int state=-1;static unsigned written=0;static unsigned long long bytes_written=0;
 static std::unordered_set<uint64_t> seen;
 static uint64_t fnv(uint64_t h,const void*p,size_t n){auto b=(const BYTE*)p;while(n--){h^=*b++;h*=1099511628211ULL;}return h;}
-static int hd_state=-1;
-struct hd_file{int w,h;std::string path;};
-static std::unordered_map<uint64_t,hd_file> hd_files;
-static std::unordered_map<uint64_t,std::vector<BYTE>> hd_cache;static size_t hd_cached=0;
-// The content each texture holds, where a file was put in its place.
-static std::unordered_map<GLint,uint64_t> hd_bound;
-static unsigned hd_replaced=0,hd_kept=0,hd_parts=0;
-static void hd_scan(){
-    hd_state=GetFileAttributesA("FF8_geometry_texhd.enabled")!=INVALID_FILE_ATTRIBUTES;
-    if(!hd_state)return;
-    WIN32_FIND_DATAA f;HANDLE h=FindFirstFileA("FF8_texhd\\*.raw",&f);
-    if(h!=INVALID_HANDLE_VALUE){
-        do{unsigned long long k;int w,hh;if(sscanf(f.cFileName,"%16llx_%dx%d",&k,&w,&hh)==3&&w>0&&hh>0&&w<=4096&&hh<=4096)hd_files[k]={w,hh,std::string("FF8_texhd\\")+f.cFileName};}while(FindNextFileA(h,&f));
-        FindClose(h);
-    }
-    char line[96];snprintf(line,sizeof(line),"texture hd: %u files\n",(unsigned)hd_files.size());log(line);
-}
-static void forget(GLint id){if(hd_state>0)hd_bound.erase(id);}
-// A part written over a texture that holds a file lands at the original picture's scale.
-static void part(){
-    if(hd_state<=0)return;
-    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);if(hd_bound.erase(id))++hd_parts;
-}
-static bool replace(uint64_t key,GLenum target,GLint level,GLint format,GLint border,GLenum pixel_format,GLenum type){
-    if(hd_state<=0)return false;
-    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);
-    const auto f=key?hd_files.find(key):hd_files.end();
-    if(f==hd_files.end()){hd_bound.erase(id);return false;}
-    // The same content again in the same texture: what is there is already the file.
-    const auto b=hd_bound.find(id);if(b!=hd_bound.end()&&b->second==key){++hd_kept;return true;}
-    static std::vector<BYTE> scratch;const BYTE* data=nullptr;
-    const auto c=hd_cache.find(key);
-    if(c!=hd_cache.end())data=c->second.data();
-    else{
-        const size_t size=size_t(f->second.w)*f->second.h*4;scratch.resize(size);
-        FILE* file=fopen(f->second.path.c_str(),"rb");
-        const bool ok=file&&fread(scratch.data(),1,size,file)==size;if(file)fclose(file);
-        if(!ok){hd_files.erase(f);hd_bound.erase(id);return false;}
-        if(hd_cached+size<=(384u<<20)){hd_cached+=size;data=hd_cache.emplace(key,scratch).first->second.data();}
-        else data=scratch.data();
-    }
-    GLint row=0,align=4;glGetIntegerv(GL_UNPACK_ROW_LENGTH,&row);glGetIntegerv(GL_UNPACK_ALIGNMENT,&align);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
-    real_tex_image(target,level,format,f->second.w,f->second.h,border,pixel_format,type,data);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH,row);glPixelStorei(GL_UNPACK_ALIGNMENT,align);
-    hd_bound[id]=key;
-    if(!(++hd_replaced%500)||hd_replaced==1){char line[128];snprintf(line,sizeof(line),"texture hd: %u uploads replaced, %u kept, %u parts over a file\n",hd_replaced,hd_kept,hd_parts);log(line);}
-    return true;
-}
-static uint64_t see(const char* call,GLenum target,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,GLenum format,GLenum type,const void* data){
-    if(state<0){state=GetFileAttributesA("FF8_geometry_texdump.enabled")!=INVALID_FILE_ATTRIBUTES;if(state)CreateDirectoryA("FF8_texdump",nullptr);hd_scan();}
-    if((!state&&hd_state<=0)||target!=GL_TEXTURE_2D||level||!data||w<=0||h<=0||type!=GL_UNSIGNED_BYTE)return 0;
+// Diagnostic marker FF8_geometry_texdump.enabled: every picture the game uploads, once, by content.
+static void see(const char* call,GLenum target,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,GLenum format,GLenum type,const void* data){
+    if(state<0){state=GetFileAttributesA("FF8_geometry_texdump.enabled")!=INVALID_FILE_ATTRIBUTES;if(state)CreateDirectoryA("FF8_texdump",nullptr);}
+    if(!state||target!=GL_TEXTURE_2D||level||!data||w<=0||h<=0||type!=GL_UNSIGNED_BYTE)return;
     const int channels=format==GL_RGBA||format==0x80E1?4:format==GL_RGB||format==0x80E0?3:format==GL_LUMINANCE||format==GL_ALPHA||format==GL_RED?1:0;
-    if(!channels)return 0;
+    if(!channels)return;
     GLint pbo=0,row=0,align=4;glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);glGetIntegerv(GL_UNPACK_ROW_LENGTH,&row);glGetIntegerv(GL_UNPACK_ALIGNMENT,&align);
-    if(pbo)return 0;
+    if(pbo)return;
     const size_t line=(size_t(row?row:w)*channels+align-1)/align*align,size=line*(h-1)+size_t(w)*channels;
     MEMORY_BASIC_INFORMATION info{};
-    if(!VirtualQuery(data,&info,sizeof(info))||info.State!=MEM_COMMIT||(info.Protect&(PAGE_GUARD|PAGE_NOACCESS)))return 0;
-    if((uintptr_t)data+size>(uintptr_t)info.BaseAddress+info.RegionSize)return 0;
+    if(!VirtualQuery(data,&info,sizeof(info))||info.State!=MEM_COMMIT||(info.Protect&(PAGE_GUARD|PAGE_NOACCESS)))return;
+    if((uintptr_t)data+size>(uintptr_t)info.BaseAddress+info.RegionSize)return;
     uint64_t key=fnv(1469598103934665603ULL,&w,sizeof(w));key=fnv(key,&h,sizeof(h));key=fnv(key,&channels,sizeof(channels));
     for(GLsizei r=0;r<h;++r)key=fnv(key,(const BYTE*)data+line*r,size_t(w)*channels);
-    if(!state)return channels==4?key:0;
     GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);
     const bool fresh=seen.insert(key).second;
     char name[160];snprintf(name,sizeof(name),"FF8_texdump\\%016llx_%dx%d_%d_%s.raw",(unsigned long long)key,w,h,channels,format==0x80E1||format==0x80E0?"bgr":"rgb");
@@ -801,21 +765,479 @@ static uint64_t see(const char* call,GLenum target,GLint level,GLint x,GLint y,G
     if(FILE* f=fopen("FF8_texdump\\index.txt","a")){
         fprintf(f,"%s mode %d id %d at %d,%d %dx%d ch %d %016llx%s\n",call,game_mode_now(),id,x,y,w,h,channels,(unsigned long long)key,fresh?" new":"");fclose(f);
     }
-    return channels==4?key:0;
+}
+
+// ---- Sharper textures (the optional pack FF8_texhd.idx + FF8_texhd.dat, see texture_pack.h) ----
+// The game keeps the PlayStation's video memory: every texture is a 256x256 page of it, decoded
+// with one palette. It does not draw with a page as uploaded: a filter pass first smooths it into
+// a texture twice the size, and the 3D samples that. The pack holds the game's own pictures
+// upscaled four times, cut into tiles of 16x16 original texels and keyed by the tile's content.
+// At the filter pass the page is read back, its tiles are looked up, and where the pack knows
+// them the pass is given a page of four times the size to copy instead of the page to smooth.
+static const int HT=16,HS=4,HB=HT*HS/4,HP=256/HT,HD=256*HS;       // tile, scale, blocks a side, tiles a side, page side
+static const size_t HTILE=size_t(HB)*HB*10;
+static int hd_state=-1;
+struct HdPicture{uint32_t first;uint16_t tw,th;};
+static std::vector<HdPicture> hd_pictures;
+static std::vector<uint64_t> hd_keys,hd_anchor_keys;
+static std::vector<uint32_t> hd_data,hd_anchor_tiles,hd_first;
+static HANDLE hd_file=INVALID_HANDLE_VALUE;
+static uint64_t hd_weight[HT*HT];
+
+// The textures the game smooths pages into, while they hold a page at the pack's size.
+struct Enlarged{int w,h,old_w,old_h;GLint format;uint64_t content;};
+static std::unordered_map<GLuint,Enlarged> hd_targets;
+static unsigned hd_passes=0,hd_sharp=0,hd_pasted=0,hd_detailed=0;static double hd_seconds=0;
+static double hd_now(){LARGE_INTEGER c,f;QueryPerformanceCounter(&c);QueryPerformanceFrequency(&f);return double(c.QuadPart)/double(f.QuadPart);}
+static void hd_open(){
+    hd_state=0;
+    if(!display_settings.hd_textures||!hd_pack_installed.load())return;
+    FILE* f=fopen("FF8_texhd.idx","rb");
+    if(!f){log("texture hd: no pack (FF8_texhd.idx)\n");return;}
+    struct{char magic[8];uint32_t tile,scale,pictures,tiles,anchors,stored;} head{};
+    bool ok=fread(&head,sizeof(head),1,f)==1&&!memcmp(head.magic,"FF8TXHD1",8)&&head.tile==unsigned(HT)&&head.scale==unsigned(HS)&&
+        head.pictures<(1u<<24)&&head.tiles<(1u<<26)&&head.anchors<=head.tiles;
+    if(ok){
+        hd_pictures.resize(head.pictures);hd_keys.resize(head.tiles);hd_data.resize(head.tiles);hd_anchor_keys.resize(head.anchors);hd_anchor_tiles.resize(head.anchors);
+        ok=fread(hd_pictures.data(),sizeof(HdPicture),head.pictures,f)==head.pictures&&fread(hd_keys.data(),8,head.tiles,f)==head.tiles&&
+            fread(hd_data.data(),4,head.tiles,f)==head.tiles&&fread(hd_anchor_keys.data(),8,head.anchors,f)==head.anchors&&
+            fread(hd_anchor_tiles.data(),4,head.anchors,f)==head.anchors;
+    }
+    fclose(f);
+    if(ok){hd_file=CreateFileA("FF8_texhd.dat",GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_RANDOM_ACCESS,nullptr);ok=hd_file!=INVALID_HANDLE_VALUE;}
+    if(!ok){log("texture hd: the pack could not be read\n");hd_pictures.clear();hd_keys.clear();hd_data.clear();hd_anchor_keys.clear();hd_anchor_tiles.clear();return;}
+    hd_first.resize(hd_pictures.size());for(size_t i=0;i<hd_pictures.size();++i)hd_first[i]=hd_pictures[i].first;
+    uint64_t v=1;for(int i=0;i<HT*HT;++i){hd_weight[i]=v;v*=0x9E3779B97F4A7C15ULL;}
+    hd_state=1;
+    char line[128];snprintf(line,sizeof(line),"texture hd: pack with %u pictures, %u tiles, %u anchors\n",head.pictures,head.stored,head.anchors);log(line);
+}
+// Which tile of the pack each of the page's 16x16 tiles is, if any. A tile with detail that the
+// pack knows fixes which picture lies there and where; the picture's other tiles are then taken
+// wherever the page holds exactly their content, so its flat tiles come from the same picture.
+static int hd_last_picture=-1;static const int HD_FEWEST=8;
+static int hd_analyse(const BYTE* page,size_t line,uint32_t* out){
+    hd_last_picture=-1;
+    uint64_t keys[HP*HP];int detail[HP*HP],order[HP*HP],candidates=0;
+    for(int ty=0;ty<HP;++ty)for(int tx=0;tx<HP;++tx){
+        uint64_t key=0;int changes=0;
+        for(int y=0;y<HT;++y){
+            const BYTE* p=page+size_t(ty*HT+y)*line+size_t(tx*HT)*4;unsigned before=0;
+            for(int x=0;x<HT;++x,p+=4){
+                const unsigned q=(p[2]>>3)|((p[1]>>3)<<5)|((p[0]>>3)<<10);
+                key+=uint64_t(q)*hd_weight[y*HT+x];
+                if(x&&q!=before)++changes;
+                if(y){const BYTE* u=p-line;if(q!=unsigned((u[2]>>3)|((u[1]>>3)<<5)|((u[0]>>3)<<10)))++changes;}
+                before=q;
+            }
+        }
+        const int i=ty*HP+tx;keys[i]=key;detail[i]=changes;out[i]=0xFFFFFFFFu;
+        if(changes&&key){order[candidates++]=i;hd_detailed++;}
+    }
+    std::sort(order,order+candidates,[&](int a,int b){return detail[a]!=detail[b]?detail[a]>detail[b]:a<b;});
+    int pasted=0;
+    for(int c=0;c<candidates;++c){
+        const int i=order[c];if(out[i]!=0xFFFFFFFFu)continue;
+        const auto a=std::lower_bound(hd_anchor_keys.begin(),hd_anchor_keys.end(),keys[i]);
+        if(a==hd_anchor_keys.end()||*a!=keys[i])continue;
+        const uint32_t tile=hd_anchor_tiles[a-hd_anchor_keys.begin()];
+        const size_t p=std::upper_bound(hd_first.begin(),hd_first.end(),tile)-hd_first.begin()-1;
+        const HdPicture& picture=hd_pictures[p];
+        const int px=int((tile-picture.first)%picture.tw)-i%HP,py=int((tile-picture.first)/picture.tw)-i/HP;
+        for(int y=std::max(0,-py);y<HP&&y+py<picture.th;++y)for(int x=std::max(0,-px);x<HP&&x+px<picture.tw;++x){
+            const int j=y*HP+x;if(out[j]!=0xFFFFFFFFu)continue;
+            const uint32_t there=picture.first+uint32_t(y+py)*picture.tw+uint32_t(x+px);
+            if(hd_keys[there]==keys[j]&&keys[j]&&hd_data[there]!=0xFFFFFFFFu){out[j]=hd_data[there];++pasted;if(hd_last_picture<0)hd_last_picture=int(p);}
+        }
+    }
+    // A few stray tiles in a page of something else (the sea the game redraws every frame) are not worth a page.
+    if(pasted<HD_FEWEST){for(int i=0;i<HP*HP;++i)out[i]=0xFFFFFFFFu;pasted=0;}
+    return pasted;
+}
+// The page at four times the size: the pack's tiles where it has them, the page itself
+// stretched smoothly elsewhere. Transparency is the page's own, with a smooth outline.
+static bool hd_assemble(const BYTE* page,const uint32_t* tiles,BYTE* hd){
+    static int at0[HD],at1[HD],weight[HD];static bool tables=false;
+    if(!tables){tables=true;for(int i=0;i<HD;++i){const float s=(i+.5f)/HS-.5f;int a=int(floorf(s));weight[i]=int((s-a)*256+.5f);at0[i]=std::min(255,std::max(0,a));at1[i]=std::min(255,std::max(0,a+1));}}
+    const int side=HT*HS;
+    for(int i=0;i<HP*HP;++i){
+        const int tx=i%HP,ty=i/HP;const bool pasted=tiles[i]!=0xFFFFFFFFu;
+        if(pasted){
+            // Only its transparency is the page's, and where the tile and its surroundings are all solid or all clear that is one value.
+            const int x0=std::max(0,tx*HT-1),x1=std::min(255,tx*HT+HT),y0=std::max(0,ty*HT-1),y1=std::min(255,ty*HT+HT);
+            const BYTE first=page[(size_t(y0)*256+x0)*4+3];bool same=true;
+            for(int y=y0;y<=y1&&same;++y){const BYTE* p=page+(size_t(y)*256+x0)*4+3;for(int x=x0;x<=x1;++x,p+=4)if(*p!=first){same=false;break;}}
+            if(same){
+                for(int y=ty*side;y<(ty+1)*side;++y){BYTE* o=hd+(size_t(y)*HD+tx*side)*4+3;for(int x=0;x<side;++x,o+=4)*o=first;}
+                continue;
+            }
+        }
+        for(int y=ty*side;y<(ty+1)*side;++y){
+            const BYTE* r0=page+size_t(at0[y])*256*4;const BYTE* r1=page+size_t(at1[y])*256*4;const int wy=weight[y];BYTE* o=hd+(size_t(y)*HD+tx*side)*4;
+            for(int x=tx*side;x<(tx+1)*side;++x,o+=4){
+                const BYTE* a=r0+at0[x]*4;const BYTE* b=r0+at1[x]*4;const BYTE* c=r1+at0[x]*4;const BYTE* d=r1+at1[x]*4;const int wx=weight[x];
+                const int alpha=((a[3]*(256-wx)+b[3]*wx)*(256-wy)+(c[3]*(256-wx)+d[3]*wx)*wy)>>16;
+                const int most=std::max(std::max(a[3],b[3]),std::max(c[3],d[3]));
+                o[3]=BYTE(alpha*2>=most?most:0);
+                if(!pasted)for(int k=0;k<3;++k)o[k]=BYTE(((a[k]*(256-wx)+b[k]*wx)*(256-wy)+(c[k]*(256-wx)+d[k]*wx)*wy)>>16);
+            }
+        }
+    }
+    // The pack's tiles, read in runs of neighbours in the file.
+    struct Want{uint32_t data;int place;};Want wanted[HP*HP];int count=0;
+    for(int i=0;i<HP*HP;++i)if(tiles[i]!=0xFFFFFFFFu)wanted[count++]={tiles[i],i};
+    std::sort(wanted,wanted+count,[](const Want&a,const Want&b){return a.data<b.data;});
+    static std::vector<BYTE> run;
+    for(int i=0;i<count;){
+        int n=1;while(i+n<count&&n<64&&wanted[i+n].data==wanted[i].data+n)++n;
+        run.resize(HTILE*n);LARGE_INTEGER where;where.QuadPart=LONGLONG(wanted[i].data)*LONGLONG(HTILE);DWORD got=0;
+        if(!SetFilePointerEx(hd_file,where,nullptr,FILE_BEGIN)||!ReadFile(hd_file,run.data(),DWORD(run.size()),&got,nullptr)||got!=run.size())return false;
+        for(int t=0;t<n;++t){
+            const BYTE* block=run.data()+HTILE*t;const int place=wanted[i+t].place;
+            BYTE* corner=hd+(size_t(place/HP)*HT*HS*HD+size_t(place%HP)*HT*HS)*4;
+            for(int by=0;by<HB;++by)for(int bx=0;bx<HB;++bx,block+=10){
+                int colour[4][3];
+                for(int k=0;k<3;++k){const int a=block[k],b=block[3+k];colour[0][k]=a;colour[1][k]=b;colour[2][k]=(2*a+b+1)/3;colour[3][k]=(a+2*b+1)/3;}
+                uint32_t bits=block[6]|(uint32_t(block[7])<<8)|(uint32_t(block[8])<<16)|(uint32_t(block[9])<<24);
+                for(int y=0;y<4;++y){BYTE* o=corner+(size_t(by*4+y)*HD+bx*4)*4;
+                    for(int x=0;x<4;++x,o+=4,bits>>=2){const int* c=colour[bits&3];o[0]=BYTE(c[2]);o[1]=BYTE(c[1]);o[2]=BYTE(c[0]);}}
+            }
+        }
+        i+=n;
+    }
+    return true;
+}
+static void resize_target(GLuint id,int w,int h,GLint format){
+    GLint old=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);glBindTexture(GL_TEXTURE_2D,id);
+    real_tex_image(GL_TEXTURE_2D,0,format,w,h,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);glBindTexture(GL_TEXTURE_2D,old);
+}
+// What each page texture holds, worked out when the game uploads it (its buffer is at hand
+// then, and most pages are uploaded far more often than they are filtered).
+struct HdKnown{int pasted;int picture;uint64_t content;uint32_t tiles[HP*HP];};
+static std::unordered_map<GLint,const HdKnown*> hd_known;
+static uint64_t hd_content(const BYTE* page,size_t line){
+    uint64_t a=0x9E3779B97F4A7C15ULL,b=0xC2B2AE3D27D4EB4FULL,c=0x165667B19E3779F9ULL,d=0x27D4EB2F165667C5ULL;
+    for(int y=0;y<256;++y){
+        const BYTE* p=page+line*y;
+        for(int x=0;x<32;++x,p+=32){
+            uint64_t v[4];memcpy(v,p,32);
+            a=(a^v[0])*0xFF51AFD7ED558CCDULL;a^=a>>29;b=(b^v[1])*0xFF51AFD7ED558CCDULL;b^=b>>29;
+            c=(c^v[2])*0xFF51AFD7ED558CCDULL;c^=c>>29;d=(d^v[3])*0xFF51AFD7ED558CCDULL;d^=d>>29;
+        }
+    }
+    uint64_t h=a;h=(h^b)*0xC4CEB9FE1A85EC53ULL;h^=h>>31;h=(h^c)*0xC4CEB9FE1A85EC53ULL;h^=h>>31;h=(h^d)*0xC4CEB9FE1A85EC53ULL;h^=h>>31;
+    return h?h:1;
+}
+// The game uploads the same pages over and over (every frame on the world map): what a page
+// holds is worked out once per content and remembered.
+static std::unordered_map<uint64_t,HdKnown> hd_seen;static unsigned hd_analysed=0;
+static const HdKnown* hd_look(const BYTE* page,size_t line){
+    const uint64_t content=hd_content(page,line);
+    const auto seen=hd_seen.find(content);if(seen!=hd_seen.end())return &seen->second;
+    if(hd_seen.size()>=8192){hd_seen.clear();hd_known.clear();}
+    HdKnown& fresh=hd_seen[content];fresh.content=content;fresh.pasted=hd_analyse(page,line,fresh.tiles);fresh.picture=hd_last_picture;++hd_analysed;
+    return &fresh;
+}
+// Sharp pages already put together stay on the card, by content: the game filters the same
+// pages again and again (every battle, every stretch of the world map walked twice).
+struct HdCached{GLuint texture;unsigned used;};
+static std::unordered_map<uint64_t,HdCached> hd_cache;static unsigned hd_clock=0,hd_hits=0,hd_same=0,hd_uploads=0,hd_readbacks=0,hd_respecified=0,hd_respecified_same=0,hd_deleted=0;static double hd_upload_seconds=0,hd_pass_seconds=0;
+static const size_t HD_CACHE=48;
+static GLuint hd_keep(uint64_t content,const BYTE* hd){
+    GLuint texture=0;
+    if(hd_cache.size()>=HD_CACHE){
+        auto oldest=hd_cache.begin();for(auto it=hd_cache.begin();it!=hd_cache.end();++it)if(it->second.used<oldest->second.used)oldest=it;
+        texture=oldest->second.texture;hd_cache.erase(oldest);
+        glBindTexture(GL_TEXTURE_2D,texture);real_tex_subimage(GL_TEXTURE_2D,0,0,0,HD,HD,0x80E1,GL_UNSIGNED_BYTE,hd);
+    }else{
+        glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x812F);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,0x812F);
+        real_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,HD,HD,0,0x80E1,GL_UNSIGNED_BYTE,hd);
+    }
+    hd_cache[content]=HdCached{texture,++hd_clock};return texture;
+}
+static void forget_part(GLint id);static void forget_parts();
+static void hd_sync();
+static void forget(GLint id){forget_part(id);hd_deleted+=unsigned(hd_targets.erase(id));hd_known.erase(id);}
+static void context_lost(){hd_cache.clear();hd_targets.clear();hd_known.clear();forget_parts();}
+static void uploaded(GLenum target,GLint level,GLsizei w,GLsizei h,GLenum format,GLenum type,const void* data){
+    hd_sync();
+    if(hd_state<0)hd_open();
+    if(hd_state<=0||target!=GL_TEXTURE_2D||level)return;
+    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);
+    if(w!=256||h!=256||format!=0x80E1||type!=GL_UNSIGNED_BYTE||!data){hd_known.erase(id);return;}
+    GLint pbo=0,row=0,align=4,skip_rows=0,skip_pixels=0;
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);glGetIntegerv(GL_UNPACK_ROW_LENGTH,&row);glGetIntegerv(GL_UNPACK_ALIGNMENT,&align);
+    glGetIntegerv(GL_UNPACK_SKIP_ROWS,&skip_rows);glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&skip_pixels);
+    if(pbo||skip_rows||skip_pixels){hd_known.erase(id);return;}
+    const size_t line=(size_t(row?row:w)*4+align-1)/align*align;
+    const double began=hd_now();++hd_uploads;
+    hd_known[id]=hd_look((const BYTE*)data,line);
+    hd_upload_seconds+=hd_now()-began;
+}
+// A part written over a page: what it holds is no longer known, the filter pass reads it back.
+static void changed(){
+    if(hd_state<=0)return;
+    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);hd_known.erase(id);
+    const auto target=hd_targets.find(id);if(target!=hd_targets.end())target->second.content=0;
+}
+// Around the one draw of the game's filter pass. With the filter's texel size set to nothing its
+// nine samples are the same texel and its arithmetic returns that texel exactly: a plain copy.
+struct FilterPass{
+    GLint location=-1,viewport[4]{},unit=0,source=0,active=0;GLfloat params[4]{};bool scissor=false,skip=false;
+    FilterPass(){
+        hd_sync();
+        if(hd_state<0)hd_open();
+        // With the pack closed there is still work while a target holds a sharp page from before.
+        if(hd_state<=0&&hd_targets.empty())return;
+        const GLint program=tracked_program();
+        if(!program||!native_texture_filter(program))return;
+        const double began=hd_now();++hd_passes;
+        struct Timed{double began;~Timed(){hd_pass_seconds+=hd_now()-began;}}timed{began};
+        if(!(hd_passes%20000)){char t[260];snprintf(t,sizeof(t),"texture hd work: %u passes %.0f ms in all, %u uploads looked at %.0f ms (%u different pages), %u pages read back, targets given a new image %u (%u of them the same empty one), deleted %u\n",
+            hd_passes,hd_pass_seconds*1000,hd_uploads,hd_upload_seconds*1000,hd_analysed,hd_readbacks,hd_respecified,hd_respecified_same,hd_deleted);log(t);}
+        GLint fbo=0,attachment=0,pbo=0,pack=0,w=0,h=0;
+        const GLint tex=pGetUniformLocation(program,"tex"),where=pGetUniformLocation(program,"params");if(tex<0||where<0)return;
+        pGetUniformiv(program,tex,&unit);if(unit<0||unit>=4)return;
+        glGetIntegerv(GL_ACTIVE_TEXTURE,&active);pActiveTexture(GL_TEXTURE0+unit);glGetIntegerv(GL_TEXTURE_BINDING_2D,&source);
+        const auto known=hd_known.find(source);
+        // The usual case by far: a page the pack has nothing for, and no target to give back.
+        if(known!=hd_known.end()&&!known->second->pasted&&hd_targets.empty()){pActiveTexture(active);return;}
+        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);
+        if(pbo||pack){pActiveTexture(active);return;}
+        static std::vector<BYTE> page(256*256*4),hd(size_t(HD)*HD*4);int pasted=0;uint64_t content=0;bool have_page=false;
+        const HdKnown* info=known!=hd_known.end()?known->second:nullptr;
+        const auto read_page=[&]{
+            GLint row=0,align=4;glGetIntegerv(GL_PACK_ROW_LENGTH,&row);glGetIntegerv(GL_PACK_ALIGNMENT,&align);
+            glPixelStorei(GL_PACK_ROW_LENGTH,0);glPixelStorei(GL_PACK_ALIGNMENT,4);
+            glBindTexture(GL_TEXTURE_2D,source);glGetTexImage(GL_TEXTURE_2D,0,0x80E1,GL_UNSIGNED_BYTE,page.data());++hd_readbacks;
+            glPixelStorei(GL_PACK_ROW_LENGTH,row);glPixelStorei(GL_PACK_ALIGNMENT,align);have_page=true;
+        };
+        if(!info&&source>0&&hd_state>0){
+            // A page changed after its upload, or uploaded before the pack was open: it is read back.
+            glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&w);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&h);
+            if(w==256&&h==256){
+                read_page();info=hd_look(page.data(),256*4);hd_known[source]=info;
+            }
+        }
+        if(info){pasted=info->pasted;content=info->content;}
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
+        if(fbo)pGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&attachment);
+        if(attachment<=0){pActiveTexture(active);return;}
+        auto target=hd_targets.find(attachment);
+        glGetIntegerv(GL_VIEWPORT,viewport);
+        bool sharp=pasted>0;Enlarged fresh_target{HD,HD,0,0,0,0};
+        // Only the pass that fills its whole target is understood.
+        if(sharp){
+            if(target!=hd_targets.end()){
+                if(viewport[0]||viewport[1]||viewport[2]!=target->second.old_w||viewport[3]!=target->second.old_h)sharp=false;
+                else if(target->second.content==content){
+                    // The game filters the same page into the same texture over and over: it is already there.
+                    ++hd_same;skip=true;pActiveTexture(active);return;
+                }
+            }else{
+                glBindTexture(GL_TEXTURE_2D,attachment);
+                glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&fresh_target.old_w);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&fresh_target.old_h);
+                glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_INTERNAL_FORMAT,&fresh_target.format);glBindTexture(GL_TEXTURE_2D,source);
+                if(viewport[0]||viewport[1]||viewport[2]!=fresh_target.old_w||viewport[3]!=fresh_target.old_h||fresh_target.old_w<=0)sharp=false;
+            }
+        }
+        GLuint ready=0;
+        if(sharp){
+            const auto kept=hd_cache.find(content);
+            if(kept!=hd_cache.end()){ready=kept->second.texture;kept->second.used=++hd_clock;++hd_hits;}
+            else{
+                if(!have_page)read_page();
+                if(!hd_assemble(page.data(),info->tiles,hd.data()))sharp=false;
+            }
+        }
+        if(!sharp){
+            // An ordinary page into a target that held a sharp one: back to the size the game gave it.
+            if(target!=hd_targets.end()&&!viewport[0]&&!viewport[1]&&viewport[2]==target->second.old_w&&viewport[3]==target->second.old_h){
+                glBindTexture(GL_TEXTURE_2D,attachment);
+                real_tex_image(GL_TEXTURE_2D,0,target->second.format,target->second.old_w,target->second.old_h,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);hd_targets.erase(target);
+            }
+            glBindTexture(GL_TEXTURE_2D,source);pActiveTexture(active);return;
+        }
+        if(target==hd_targets.end()){
+            glBindTexture(GL_TEXTURE_2D,attachment);real_tex_image(GL_TEXTURE_2D,0,fresh_target.format,HD,HD,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);
+            target=hd_targets.emplace(attachment,fresh_target).first;
+        }
+        target->second.content=content;
+        if(ready)glBindTexture(GL_TEXTURE_2D,ready);
+        else{
+            GLint row=0,align=4;glGetIntegerv(GL_UNPACK_ROW_LENGTH,&row);glGetIntegerv(GL_UNPACK_ALIGNMENT,&align);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+            hd_keep(content,hd.data());
+            glPixelStorei(GL_UNPACK_ROW_LENGTH,row);glPixelStorei(GL_UNPACK_ALIGNMENT,align);
+        }
+        // The pass now samples the sharp page: it stays bound to the filter's unit for this one draw.
+        pActiveTexture(active);
+        pGetUniformfv(program,where,params);const GLfloat copy[4]={1e9f,1e9f,params[2],params[3]};pUniform4fv(where,1,copy);
+        scissor=glIsEnabled(GL_SCISSOR_TEST)!=0;if(scissor)glDisable(GL_SCISSOR_TEST);
+        glViewport(0,0,HD,HD);location=where;
+        ++hd_sharp;hd_pasted+=pasted;hd_seconds+=hd_now()-began;
+        if(hd_sharp==1||!(hd_sharp%25)){char line[260];snprintf(line,sizeof(line),"texture hd: %u filter passes, %u given a sharp page and %u already there (%u from the card, %u tiles from the pack), %.2f ms each, %u targets enlarged, %u pages kept\n",
+            hd_passes,hd_sharp,hd_same,hd_hits,hd_pasted,hd_seconds*1000/hd_sharp,(unsigned)hd_targets.size(),(unsigned)hd_cache.size());log(line);}
+    }
+    ~FilterPass(){
+        if(location<0)return;
+        pUniform4fv(location,1,params);glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);if(scissor)glEnable(GL_SCISSOR_TEST);
+        pActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,source);pActiveTexture(active);
+    }
+};
+// ---- The pictures the Remaster already ships in high resolution ----
+// Characters, weapons and part of the enemies and GFs are files the game writes, as parts, into a
+// texture three times a page's size. The second pack (FF8_texhd_parts.idx + .dat) holds those
+// files at twice their size, by content. The first time such a part arrives the whole texture is
+// doubled, what it already held stretched, and from then on every part written to it lands at
+// double size: the pack's picture where it has one, the part itself stretched where it has not.
+struct HdPart{uint64_t key,offset;uint16_t w,h;uint32_t alpha;};
+static std::vector<HdPart> hd_parts;static HANDLE hd_parts_file=INVALID_HANDLE_VALUE;static int hd_parts_state=-1;
+struct Doubled{int w,h;};
+static std::unordered_map<GLint,Doubled> hd_doubled;
+static std::unordered_set<uint32_t> hd_part_sizes;
+static unsigned hd_parts_used=0,hd_parts_stretched=0;
+static void hd_parts_open(){
+    hd_parts_state=0;
+    if(!display_settings.hd_textures||!hd_pack_installed.load())return;
+    FILE* f=fopen("FF8_texhd_parts.idx","rb");if(!f)return;
+    struct{char magic[8];uint32_t count,scale;} head{};
+    bool ok=fread(&head,sizeof(head),1,f)==1&&!memcmp(head.magic,"FF8TXPT1",8)&&head.scale==2&&head.count<(1u<<20);
+    if(ok){hd_parts.resize(head.count);ok=fread(hd_parts.data(),sizeof(HdPart),head.count,f)==head.count;}
+    fclose(f);
+    if(ok){hd_parts_file=CreateFileA("FF8_texhd_parts.dat",GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_RANDOM_ACCESS,nullptr);ok=hd_parts_file!=INVALID_HANDLE_VALUE;}
+    if(!ok){hd_parts.clear();log("texture hd: the pack of parts could not be read\n");return;}
+    for(const auto& p:hd_parts)hd_part_sizes.insert((uint32_t(p.w)<<16)|p.h);
+    hd_parts_state=1;
+    char line[96];snprintf(line,sizeof(line),"texture hd: pack with %u parts\n",head.count);log(line);
+}
+// Four channels, twice the size, smoothly.
+static void hd_stretch(const BYTE* source,size_t line,int w,int h,BYTE* out){
+    static std::vector<int> x0,x1,wx;x0.resize(2*w);x1.resize(2*w);wx.resize(2*w);
+    for(int i=0;i<2*w;++i){const float s=(i+.5f)/2-.5f;const int a=int(floorf(s));wx[i]=int((s-a)*256+.5f);x0[i]=std::min(w-1,std::max(0,a));x1[i]=std::min(w-1,std::max(0,a+1));}
+    for(int y=0;y<2*h;++y){
+        const float s=(y+.5f)/2-.5f;const int a=int(floorf(s)),wy=int((s-a)*256+.5f);
+        const BYTE* r0=source+size_t(std::min(h-1,std::max(0,a)))*line;const BYTE* r1=source+size_t(std::min(h-1,std::max(0,a+1)))*line;
+        BYTE* o=out+size_t(y)*2*w*4;
+        for(int x=0;x<2*w;++x,o+=4){
+            const BYTE* p=r0+x0[x]*4;const BYTE* q=r0+x1[x]*4;const BYTE* r=r1+x0[x]*4;const BYTE* t=r1+x1[x]*4;const int f=wx[x];
+            for(int k=0;k<4;++k)o[k]=BYTE(((p[k]*(256-f)+q[k]*f)*(256-wy)+(r[k]*(256-f)+t[k]*f)*wy)>>16);
+        }
+    }
+}
+static bool hd_part_read(const HdPart& part,BYTE* out){
+    const int bw=part.w*2/4,bh=part.h*2/4,W=part.w*2;const size_t blocks=size_t(bw)*bh,size=blocks*(part.alpha?16:10);
+    static std::vector<BYTE> file;file.resize(size);LARGE_INTEGER where;where.QuadPart=LONGLONG(part.offset);DWORD got=0;
+    if(!SetFilePointerEx(hd_parts_file,where,nullptr,FILE_BEGIN)||!ReadFile(hd_parts_file,file.data(),DWORD(size),&got,nullptr)||got!=size)return false;
+    const BYTE* block=file.data();
+    for(int by=0;by<bh;++by)for(int bx=0;bx<bw;++bx,block+=10){
+        int colour[4][3];
+        for(int k=0;k<3;++k){const int a=block[k],b=block[3+k];colour[0][k]=a;colour[1][k]=b;colour[2][k]=(2*a+b+1)/3;colour[3][k]=(a+2*b+1)/3;}
+        uint32_t bits=block[6]|(uint32_t(block[7])<<8)|(uint32_t(block[8])<<16)|(uint32_t(block[9])<<24);
+        for(int y=0;y<4;++y){BYTE* o=out+(size_t(by*4+y)*W+bx*4)*4;
+            for(int x=0;x<4;++x,o+=4,bits>>=2){const int* c=colour[bits&3];o[0]=BYTE(c[0]);o[1]=BYTE(c[1]);o[2]=BYTE(c[2]);o[3]=255;}}
+    }
+    if(part.alpha)for(int by=0;by<bh;++by)for(int bx=0;bx<bw;++bx,block+=6){
+        const int lo=block[0],hi=block[1],level[4]={lo,hi,(2*lo+hi+1)/3,(lo+2*hi+1)/3};
+        uint32_t bits=block[2]|(uint32_t(block[3])<<8)|(uint32_t(block[4])<<16)|(uint32_t(block[5])<<24);
+        for(int y=0;y<4;++y){BYTE* o=out+(size_t(by*4+y)*W+bx*4)*4+3;
+            for(int x=0;x<4;++x,o+=4,bits>>=2)*o=BYTE(level[bits&3]);}
+    }
+    return true;
+}
+// The menu turned the textures on or off, or the download completed the pack: both packs are
+// closed here, on the drawing thread, and opened again by the next texture that asks. What the
+// card already holds stays as it is until the game loads it again.
+static void hd_sync(){
+    if(!hd_refresh.load(std::memory_order_relaxed)||!hd_refresh.exchange(false))return;
+    if(hd_file!=INVALID_HANDLE_VALUE){CloseHandle(hd_file);hd_file=INVALID_HANDLE_VALUE;}
+    if(hd_parts_file!=INVALID_HANDLE_VALUE){CloseHandle(hd_parts_file);hd_parts_file=INVALID_HANDLE_VALUE;}
+    hd_known.clear();hd_seen.clear();
+    hd_pictures.clear();hd_keys.clear();hd_data.clear();hd_anchor_keys.clear();hd_anchor_tiles.clear();hd_first.clear();
+    hd_parts.clear();hd_part_sizes.clear();
+    for(const auto& kept:hd_cache)real_delete_textures(1,&kept.second.texture);
+    hd_cache.clear();
+    hd_state=-1;hd_parts_state=-1;
+    log(display_settings.hd_textures&&hd_pack_installed.load()?"texture hd: on\n":"texture hd: off\n");
+}
+static void forget_part(GLint id){hd_doubled.erase(id);}
+static void forget_parts(){hd_doubled.clear();}
+// The game gives a texture a new image: whatever size the mod had given it is gone. The game
+// reuses its texture names freely, a filter target one moment and a page the next.
+static void specified(GLsizei w,GLsizei h,const void* data){
+    if(hd_doubled.empty()&&hd_targets.empty())return;
+    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);hd_doubled.erase(id);
+    const auto target=hd_targets.find(id);
+    if(target!=hd_targets.end()){++hd_respecified;if(!data&&w==target->second.old_w&&h==target->second.old_h)++hd_respecified_same;hd_targets.erase(target);}
+}
+static bool part(GLenum target,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,GLenum format,GLenum type,const void* data){
+    hd_sync();
+    if(hd_parts_state<0)hd_parts_open();
+    // With the pack closed a texture doubled before still takes its parts at double size.
+    if((hd_parts_state<=0&&hd_doubled.empty())||target!=GL_TEXTURE_2D||level||!data||w<=0||h<=0||w>2048||h>2048||type!=GL_UNSIGNED_BYTE||(format!=GL_RGBA&&format!=0x80E1))return false;
+    const bool candidate=hd_parts_state>0&&format==GL_RGBA&&hd_part_sizes.count((uint32_t(w)<<16)|uint32_t(h));
+    if(!candidate&&hd_doubled.empty())return false;
+    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);
+    auto doubled=hd_doubled.find(id);
+    if(doubled==hd_doubled.end()&&!candidate)return false;
+    GLint pbo=0,pack=0,row=0,align=4,skip_rows=0,skip_pixels=0;
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);glGetIntegerv(GL_UNPACK_ROW_LENGTH,&row);glGetIntegerv(GL_UNPACK_ALIGNMENT,&align);
+    glGetIntegerv(GL_UNPACK_SKIP_ROWS,&skip_rows);glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&skip_pixels);
+    if(pbo||skip_rows||skip_pixels)return false;
+    const size_t line=size_t(row?row:w)*4;
+    const HdPart* found=nullptr;
+    if(candidate){
+        uint64_t key=0xCBF29CE484222325ULL^((uint64_t(w)<<32)|uint64_t(h));
+        for(int r=0;r<h;++r){const BYTE* p=(const BYTE*)data+line*r;for(int c=0;c<w;++c,p+=4){uint32_t v;memcpy(&v,p,4);key=key*0x9E3779B97F4A7C15ULL+v;}}
+        const auto at=std::lower_bound(hd_parts.begin(),hd_parts.end(),key,[](const HdPart& p,uint64_t k){return p.key<k;});
+        if(at!=hd_parts.end()&&at->key==key&&at->w==w&&at->h==h)found=&*at;
+    }
+    if(doubled==hd_doubled.end()&&!found)return false;
+    static std::vector<BYTE> out;
+    if(doubled==hd_doubled.end()){
+        GLint tw=0,th=0,internal=0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&tw);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&th);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_INTERNAL_FORMAT,&internal);
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);
+        if(pack||tw<=0||th<=0||tw>2048||th>2048||x<0||y<0||x+w>tw||y+h>th)return false;
+        // What the texture holds stays, at double size.
+        std::vector<BYTE> old(size_t(tw)*th*4);out.resize(size_t(tw)*th*16);
+        GLint pack_row=0,pack_align=4;glGetIntegerv(GL_PACK_ROW_LENGTH,&pack_row);glGetIntegerv(GL_PACK_ALIGNMENT,&pack_align);
+        glPixelStorei(GL_PACK_ROW_LENGTH,0);glPixelStorei(GL_PACK_ALIGNMENT,4);
+        glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,old.data());
+        glPixelStorei(GL_PACK_ROW_LENGTH,pack_row);glPixelStorei(GL_PACK_ALIGNMENT,pack_align);
+        hd_stretch(old.data(),size_t(tw)*4,tw,th,out.data());
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+        real_tex_image(GL_TEXTURE_2D,0,internal,2*tw,2*th,0,GL_RGBA,GL_UNSIGNED_BYTE,out.data());
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,row);glPixelStorei(GL_UNPACK_ALIGNMENT,align);
+        doubled=hd_doubled.emplace(id,Doubled{tw,th}).first;
+    }
+    out.resize(size_t(w)*h*16);
+    if(found&&hd_part_read(*found,out.data()))++hd_parts_used;
+    else{hd_stretch((const BYTE*)data,line,w,h,out.data());++hd_parts_stretched;}
+    glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+    real_tex_subimage(target,0,2*x,2*y,2*w,2*h,format,type,out.data());
+    glPixelStorei(GL_UNPACK_ROW_LENGTH,row);glPixelStorei(GL_UNPACK_ALIGNMENT,align);
+    if(hd_parts_used==1||!((hd_parts_used+hd_parts_stretched)%10)){char text[160];snprintf(text,sizeof(text),"texture hd: %u parts from the pack, %u stretched, %u textures doubled\n",hd_parts_used,hd_parts_stretched,(unsigned)hd_doubled.size());log(text);}
+    return true;
 }
 }
 static void APIENTRY tex_image_hook(GLenum target,GLint level,GLint format,GLsizei w,GLsizei h,GLint border,GLenum pixel_format,GLenum type,const void*data){
-    const uint64_t content=texture_dump::see("image",target,level,0,0,w,h,pixel_format,type,data);
+    texture_dump::see("image",target,level,0,0,w,h,pixel_format,type,data);texture_dump::uploaded(target,level,w,h,pixel_format,type,data);
+    if(target==GL_TEXTURE_2D&&!level)texture_dump::specified(w,h,data);
     invalidate_texture(target);
-    if(texture_dump::replace(content,target,level,format,border,pixel_format,type))return;
     real_tex_image(target,level,format,w,h,border,pixel_format,type,data);
 }
 static void APIENTRY tex_subimage_hook(GLenum target,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,GLenum format,GLenum type,const void*data){
-    texture_dump::see("part",target,level,x,y,w,h,format,type,data);texture_dump::part();
-    invalidate_texture(target);real_tex_subimage(target,level,x,y,w,h,format,type,data);
+    texture_dump::see("part",target,level,x,y,w,h,format,type,data);texture_dump::changed();
+    invalidate_texture(target);
+    if(texture_dump::part(target,level,x,y,w,h,format,type,data))return;
+    real_tex_subimage(target,level,x,y,w,h,format,type,data);
 }
 static void APIENTRY copy_tex_hook(GLenum target,GLint level,GLenum format,GLint x,GLint y,GLsizei w,GLsizei h,GLint border){
-    texture_dump::part();invalidate_texture(target);real_copy_tex(target,level,format,x,y,w,h,border);
+    texture_dump::changed();if(target==GL_TEXTURE_2D&&!level)texture_dump::specified(w,h,nullptr);
+    invalidate_texture(target);real_copy_tex(target,level,format,x,y,w,h,border);
 }
 // A texture name can return with new parameters after a delete. Forget
 // every name the engine, GLEW or the mod itself creates or deletes.
@@ -1787,9 +2209,9 @@ static void direct_world_draw(GLenum,GLsizei,GLenum,const void*);
 static void APIENTRY draw_hook(GLenum mode,GLsizei count,GLenum type,const void*indices){
     if(native_deck_frame()){
         if(enabled&&display_settings.atlas&&draw_native_atlas(mode,count,type,indices))return;
-        real_draw(mode,count,type,indices);return;
+        {texture_dump::FilterPass filter_pass;if(!filter_pass.skip)real_draw(mode,count,type,indices);}return;
     }
-    if(deck_renderer&&direct_world_frame()){direct_world_draw(mode,count,type,indices);return;}
+    if(deck_renderer&&direct_world_frame()){texture_dump::FilterPass filter_pass;if(!filter_pass.skip)direct_world_draw(mode,count,type,indices);return;}
     double began=loaded?now():0;
     if(foreign_error_test&&loaded&&!inside)glEnable(0x7fff);
     try{if(count>0)record_draw(mode,count,type,indices);}catch(const std::exception&e){fail_frame(e.what());}
@@ -1801,7 +2223,7 @@ static void APIENTRY draw_hook(GLenum mode,GLsizei count,GLenum type,const void*
         capture_seconds+=elapsed;capture_count++;
         if(deck_renderer&&current.mode==2&&display_settings.wide&&native_rate_for_mode(2))world_capture_time+=elapsed;
     }
-    real_draw(mode,count,type,indices);
+    {texture_dump::FilterPass filter_pass;if(!filter_pass.skip)real_draw(mode,count,type,indices);}
     service_at(1);
 }
 static void APIENTRY clear_hook(GLbitfield mask){
@@ -2455,6 +2877,7 @@ static bool begin_retro_frame(HDC handle,int& w,int& h,unsigned* drawn_notice=nu
     unsigned offered=0;
 #ifdef GEO_NATIVE_CAPTURE
     mod_update::on_first_present();
+    texture_pack::on_first_present();
     offered=mod_update::available_build();
 #endif
     auto& history=retro_display::motion_history;
@@ -4464,6 +4887,7 @@ static void forget_deleted_context(){
     origin=next_output=last_swap=previous_origin=0;period=previous_period=1./30.;
     width=height=0;interval_changed=false;set_interval=nullptr;deck_interval={};
     windows_interval_until=windows_interval_retry=0;
+    texture_dump::context_lost();
     log("render context deleted; discarded old scene and GPU caches, ready to reinitialize\n");
 }
 static BOOL WINAPI delete_context_hook(HGLRC rc){
@@ -4742,6 +5166,7 @@ static DWORD WINAPI initialize(void* module){
     }
 #ifdef GEO_NATIVE_CAPTURE
     mod_update::setup(static_cast<HMODULE>(module));
+    texture_pack::setup(static_cast<HMODULE>(module));
 #endif
     wchar_t exePath[MAX_PATH]={};
     const DWORD length=GetModuleFileNameW(NULL,exePath,MAX_PATH);
