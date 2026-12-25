@@ -36,7 +36,9 @@ static bool update_choice_open=false,update_choice_seen=false,close_update_now=f
 // The optional pack of sharper textures (texture_pack.h): fetched, paused and resumed from its
 // row; once it is next to the game the row turns the textures on and off.
 enum TextureState { texture_absent, texture_checking, texture_downloading, texture_paused,
-                    texture_verifying, texture_installed, texture_error };
+                    texture_verifying, texture_installed, texture_error,
+                    // installed and in use, with a newer pack published: Enter / A fetches what changed
+                    texture_update };
 static TextureState (*texture_status)()=nullptr;
 static void (*texture_action)()=nullptr;
 static void (*texture_detail)(wchar_t* text,size_t capacity)=nullptr;
@@ -422,7 +424,8 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
     }
     if(row==Textures){
         const auto state=texture_status?texture_status():texture_absent;
-        if(state==texture_installed){
+        if(state==texture_update&&activate){if(texture_action)texture_action();}
+        else if(state==texture_installed||state==texture_update){
             const int value=!display_settings.hd_textures;
             if(persist(path,s,active_profile,-1,Textures,value)){display_settings.hd_textures=value!=0;hd_refresh.store(true);}
         }else if(activate&&texture_action)texture_action();
