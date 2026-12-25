@@ -719,20 +719,109 @@ static void invalidate_texture(GLenum target){
     if(texture_cache.empty())return;
     const GLint id=active_binding();if(texture_cache.erase(id))texture_updates++;
 }
+// Experiment (texture sharpness): with the marker FF8_geometry_texdump.enabled every picture the
+// game uploads is written once, by its content, to the folder FF8_texdump, with a line in
+// index.txt saying where it was seen. With the marker FF8_geometry_texhd.enabled, a picture whose
+// content has a file in the folder FF8_texhd (<content>_<width>x<height>.raw, four channels in
+// the order of the upload) is uploaded from that file instead, at the file's size.
+namespace texture_dump {
+static int game_mode_now();
+static int state=-1;static unsigned written=0;static unsigned long long bytes_written=0;
+static std::unordered_set<uint64_t> seen;
+static uint64_t fnv(uint64_t h,const void*p,size_t n){auto b=(const BYTE*)p;while(n--){h^=*b++;h*=1099511628211ULL;}return h;}
+static int hd_state=-1;
+struct hd_file{int w,h;std::string path;};
+static std::unordered_map<uint64_t,hd_file> hd_files;
+static std::unordered_map<uint64_t,std::vector<BYTE>> hd_cache;static size_t hd_cached=0;
+// The content each texture holds, where a file was put in its place.
+static std::unordered_map<GLint,uint64_t> hd_bound;
+static unsigned hd_replaced=0,hd_kept=0,hd_parts=0;
+static void hd_scan(){
+    hd_state=GetFileAttributesA("FF8_geometry_texhd.enabled")!=INVALID_FILE_ATTRIBUTES;
+    if(!hd_state)return;
+    WIN32_FIND_DATAA f;HANDLE h=FindFirstFileA("FF8_texhd\\*.raw",&f);
+    if(h!=INVALID_HANDLE_VALUE){
+        do{unsigned long long k;int w,hh;if(sscanf(f.cFileName,"%16llx_%dx%d",&k,&w,&hh)==3&&w>0&&hh>0&&w<=4096&&hh<=4096)hd_files[k]={w,hh,std::string("FF8_texhd\\")+f.cFileName};}while(FindNextFileA(h,&f));
+        FindClose(h);
+    }
+    char line[96];snprintf(line,sizeof(line),"texture hd: %u files\n",(unsigned)hd_files.size());log(line);
+}
+static void forget(GLint id){if(hd_state>0)hd_bound.erase(id);}
+// A part written over a texture that holds a file lands at the original picture's scale.
+static void part(){
+    if(hd_state<=0)return;
+    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);if(hd_bound.erase(id))++hd_parts;
+}
+static bool replace(uint64_t key,GLenum target,GLint level,GLint format,GLint border,GLenum pixel_format,GLenum type){
+    if(hd_state<=0)return false;
+    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);
+    const auto f=key?hd_files.find(key):hd_files.end();
+    if(f==hd_files.end()){hd_bound.erase(id);return false;}
+    // The same content again in the same texture: what is there is already the file.
+    const auto b=hd_bound.find(id);if(b!=hd_bound.end()&&b->second==key){++hd_kept;return true;}
+    static std::vector<BYTE> scratch;const BYTE* data=nullptr;
+    const auto c=hd_cache.find(key);
+    if(c!=hd_cache.end())data=c->second.data();
+    else{
+        const size_t size=size_t(f->second.w)*f->second.h*4;scratch.resize(size);
+        FILE* file=fopen(f->second.path.c_str(),"rb");
+        const bool ok=file&&fread(scratch.data(),1,size,file)==size;if(file)fclose(file);
+        if(!ok){hd_files.erase(f);hd_bound.erase(id);return false;}
+        if(hd_cached+size<=(384u<<20)){hd_cached+=size;data=hd_cache.emplace(key,scratch).first->second.data();}
+        else data=scratch.data();
+    }
+    GLint row=0,align=4;glGetIntegerv(GL_UNPACK_ROW_LENGTH,&row);glGetIntegerv(GL_UNPACK_ALIGNMENT,&align);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+    real_tex_image(target,level,format,f->second.w,f->second.h,border,pixel_format,type,data);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH,row);glPixelStorei(GL_UNPACK_ALIGNMENT,align);
+    hd_bound[id]=key;
+    if(!(++hd_replaced%500)||hd_replaced==1){char line[128];snprintf(line,sizeof(line),"texture hd: %u uploads replaced, %u kept, %u parts over a file\n",hd_replaced,hd_kept,hd_parts);log(line);}
+    return true;
+}
+static uint64_t see(const char* call,GLenum target,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,GLenum format,GLenum type,const void* data){
+    if(state<0){state=GetFileAttributesA("FF8_geometry_texdump.enabled")!=INVALID_FILE_ATTRIBUTES;if(state)CreateDirectoryA("FF8_texdump",nullptr);hd_scan();}
+    if((!state&&hd_state<=0)||target!=GL_TEXTURE_2D||level||!data||w<=0||h<=0||type!=GL_UNSIGNED_BYTE)return 0;
+    const int channels=format==GL_RGBA||format==0x80E1?4:format==GL_RGB||format==0x80E0?3:format==GL_LUMINANCE||format==GL_ALPHA||format==GL_RED?1:0;
+    if(!channels)return 0;
+    GLint pbo=0,row=0,align=4;glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);glGetIntegerv(GL_UNPACK_ROW_LENGTH,&row);glGetIntegerv(GL_UNPACK_ALIGNMENT,&align);
+    if(pbo)return 0;
+    const size_t line=(size_t(row?row:w)*channels+align-1)/align*align,size=line*(h-1)+size_t(w)*channels;
+    MEMORY_BASIC_INFORMATION info{};
+    if(!VirtualQuery(data,&info,sizeof(info))||info.State!=MEM_COMMIT||(info.Protect&(PAGE_GUARD|PAGE_NOACCESS)))return 0;
+    if((uintptr_t)data+size>(uintptr_t)info.BaseAddress+info.RegionSize)return 0;
+    uint64_t key=fnv(1469598103934665603ULL,&w,sizeof(w));key=fnv(key,&h,sizeof(h));key=fnv(key,&channels,sizeof(channels));
+    for(GLsizei r=0;r<h;++r)key=fnv(key,(const BYTE*)data+line*r,size_t(w)*channels);
+    if(!state)return channels==4?key:0;
+    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);
+    const bool fresh=seen.insert(key).second;
+    char name[160];snprintf(name,sizeof(name),"FF8_texdump\\%016llx_%dx%d_%d_%s.raw",(unsigned long long)key,w,h,channels,format==0x80E1||format==0x80E0?"bgr":"rgb");
+    if(fresh&&written<60000&&bytes_written<(6ULL<<30)){
+        if(FILE* f=fopen(name,"wb")){for(GLsizei r=0;r<h;++r)fwrite((const BYTE*)data+line*r,1,size_t(w)*channels,f);fclose(f);++written;bytes_written+=size_t(w)*h*channels;}
+    }
+    if(FILE* f=fopen("FF8_texdump\\index.txt","a")){
+        fprintf(f,"%s mode %d id %d at %d,%d %dx%d ch %d %016llx%s\n",call,game_mode_now(),id,x,y,w,h,channels,(unsigned long long)key,fresh?" new":"");fclose(f);
+    }
+    return channels==4?key:0;
+}
+}
 static void APIENTRY tex_image_hook(GLenum target,GLint level,GLint format,GLsizei w,GLsizei h,GLint border,GLenum pixel_format,GLenum type,const void*data){
-    invalidate_texture(target);real_tex_image(target,level,format,w,h,border,pixel_format,type,data);
+    const uint64_t content=texture_dump::see("image",target,level,0,0,w,h,pixel_format,type,data);
+    invalidate_texture(target);
+    if(texture_dump::replace(content,target,level,format,border,pixel_format,type))return;
+    real_tex_image(target,level,format,w,h,border,pixel_format,type,data);
 }
 static void APIENTRY tex_subimage_hook(GLenum target,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,GLenum format,GLenum type,const void*data){
+    texture_dump::see("part",target,level,x,y,w,h,format,type,data);texture_dump::part();
     invalidate_texture(target);real_tex_subimage(target,level,x,y,w,h,format,type,data);
 }
 static void APIENTRY copy_tex_hook(GLenum target,GLint level,GLenum format,GLint x,GLint y,GLsizei w,GLsizei h,GLint border){
-    invalidate_texture(target);real_copy_tex(target,level,format,x,y,w,h,border);
+    texture_dump::part();invalidate_texture(target);real_copy_tex(target,level,format,x,y,w,h,border);
 }
 // A texture name can return with new parameters after a delete. Forget
 // every name the engine, GLEW or the mod itself creates or deletes.
 static void forget_texture_names(GLsizei count,const GLuint* ids){
     if(ids)for(GLsizei i=0;i<count;i++){
-        parameter_cache.erase(ids[i]);
+        parameter_cache.erase(ids[i]);texture_dump::forget(GLint(ids[i]));
         // Deleting a bound texture binds zero in its place.
         for(auto& b:unit_binding)if(b==GLint(ids[i]))b=-1;
     }
@@ -2189,6 +2278,7 @@ static float replay(GLuint target,float alpha,bool widescreen=false,bool motion=
     return alpha;
 }
 static int game_mode();
+static int texture_dump::game_mode_now(){return game_mode();}
 static int presentation_mode=-1;
 static Surface composed_screen;
 static Surface encounter_previous_screen;
