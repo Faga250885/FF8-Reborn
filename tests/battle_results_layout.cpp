@@ -61,7 +61,7 @@ static void check_icons(int w,int h,int sw,int sh){
     resolve_menu_layout(f,Frame{});
     const WideView live(f,true);
     const double scale=std::min(w/640.,h/(436.-26.));
-    demand(live.outer_width==std::lround(640*scale)&&live.outer_height==std::lround(480*scale),
+    demand(live.outer_width==std::max<long>(std::lround(640*scale),w)&&live.outer_height==std::lround(480*scale),
            "real projected bounds include the booster's top and left edges");
     Surface output;resize(output,w,h,false,true);
     pBindFramebuffer(GL_FRAMEBUFFER,output.fbo);glDrawBuffer(GL_COLOR_ATTACHMENT0);
@@ -122,7 +122,10 @@ static void check_fit(int w,int h,int source_w,int source_h){
     const auto& vp=view.result_viewport;
     demand(vp[0]==(w-source_w)/2&&vp[1]==(h-source_h)/2&&vp[2]==source_w&&vp[3]==source_h,
            "results composite viewport");
-    demand(std::abs(view.outer_width*3-view.outer_height*4)<=4,"preserve menu aspect");
+    // The panels are spread over a wide picture; their height keeps the 4:3 canvas scale.
+    const bool wide=w*3>h*4+12;
+    demand(wide?view.outer_width==w&&view.menu_stretch>1&&view.menu_squeeze<1:
+                std::abs(view.outer_width*3-view.outer_height*4)<=4,"menu fills the picture");
 
     // Put green in the visible menu rectangle and red in its native margins.
     // A wrong source viewport leaves a red band above or below the results.

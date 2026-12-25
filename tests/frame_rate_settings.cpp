@@ -13,58 +13,50 @@ int main(){
     assert(WritePrivateProfileStringW(L"Retro",L"Selected",L"7",path));
     auto stored_fps=[&](){return int(GetPrivateProfileIntW(L"Display",L"FPS",-1,path));};
 
-    for(const int saved:{-1,0,30,60,90,120,-2,47}){
-        if(saved!=-1)assert(retro_panel::number(path,L"Display",L"FPS",saved));
+    // Not stored, the two choices, and what earlier versions stored (30, 90, 120, follow the
+    // display, anything else): all but 0 asked for more than the game's own frame rate.
+    for(const int saved:{-7,0,30,60,90,120,-1,-2,47}){
+        if(saved!=-7)assert(retro_panel::number(path,L"Display",L"FPS",saved));
         display_settings.load(path);
-        const bool legacy=saved==90||saved==120;
-        if(deck_renderer){
-            assert(display_settings.fps==(saved==60?60:(saved==30||legacy?30:0)));
-            assert(display_settings.fps_setting==display_settings.fps);
-            assert(stored_fps()==(legacy?30:saved));
-        }else{
-            const bool valid=saved==0||saved==30||saved==60||saved==90||saved==120;
-            assert(display_settings.fps==(valid?saved:60));
-            assert(display_settings.fps_setting==(valid?saved:DisplaySettings::auto_fps));
-            assert(stored_fps()==(saved==-2?DisplaySettings::auto_fps:saved));
-        }
+        const int setting=saved?60:0;
+        assert(display_settings.fps_setting==setting);
+        // This test has no game: without the engine route the in-between frames stand in.
+        assert(!display_settings.engine&&display_settings.fps==setting);
+        assert(stored_fps()==(saved==-7?-1:setting));
     }
 
     assert(retro_panel::number(path,L"Display",L"FPS",0));
     display_settings.load(path);
     retro_panel::handle_key(VK_F8,path,display_settings.retro);
     retro_panel::row=retro_panel::FPS;
-    auto step=[&](UINT key,int setting,int effective){
-        can_present=true;
+    static int selected=-1;
+    display_settings.engine_select=[](bool on){selected=on;};
+    auto step=[&](UINT key,int setting){
+        can_present=true;selected=-1;
         retro_panel::handle_key(key,path,display_settings.retro);
         assert(!retro_panel::save_failed()&&!can_present);
-        assert(display_settings.fps_setting==setting&&display_settings.fps==effective);
-        assert(stored_fps()==setting);
-        if(effective)assert(output_period()==1./effective);
-    };
-    if(deck_renderer){
-        step(VK_LEFT,60,60);step(VK_RIGHT,0,0);step(VK_RIGHT,30,30);step(VK_RIGHT,60,60);
-    }else{
-        constexpr int automatic=DisplaySettings::auto_fps;
-        display_settings.monitor_refresh(75);
-        step(VK_LEFT,automatic,60);
-        for(const auto [hz,expected]:std::array<std::pair<unsigned,int>,12>{{
-            {0,60},{1,60},{50,30},{59,60},{60,60},{75,60},{89,90},
-            {90,90},{100,90},{119,120},{120,120},{144,120}}}){
-            display_settings.monitor_refresh(hz);
-            assert(display_settings.fps==expected&&output_period()==1./expected);
-            assert(display_settings.fps_setting==automatic&&stored_fps()==automatic);
+        assert(display_settings.fps_setting==setting&&stored_fps()==setting);
+        if(display_settings.engine_ready){
+            // The engine runs at 60 itself: nothing is generated in between.
+            assert(display_settings.engine==(setting==60)&&display_settings.fps==0&&selected==(setting==60));
+        }else{
+            assert(!display_settings.engine&&display_settings.fps==setting&&selected==0);
+            if(setting)assert(output_period()==1./60);
         }
-        display_settings.load(path);
-        assert(display_settings.fps_setting==automatic&&display_settings.fps==120);
-        step(VK_RIGHT,0,0);step(VK_RIGHT,30,30);step(VK_RIGHT,60,60);
-        step(VK_RIGHT,90,90);step(VK_LEFT,60,60);step(VK_RIGHT,90,90);
-        step(VK_RIGHT,120,120);step(VK_RIGHT,automatic,120);step(VK_LEFT,120,120);
-        display_settings.monitor_refresh(60);
-        assert(display_settings.fps==120&&stored_fps()==120);
+    };
+    for(const bool ready:{false,true}){
+        display_settings.engine_ready=ready;
+        step(VK_RIGHT,60);step(VK_RIGHT,0);step(VK_LEFT,60);step(VK_LEFT,0);
+    }
+    step(VK_RIGHT,60);
+    // The display's refresh rate no longer changes the choice.
+    for(const unsigned hz:{0u,50u,60u,90u,144u}){
+        display_settings.monitor_refresh(hz);
+        assert(display_settings.fps_setting==60&&display_settings.engine&&display_settings.fps==0);
     }
     display_settings.load(path);
-    assert(display_settings.fps==(deck_renderer?60:120));
+    assert(display_settings.fps_setting==60&&display_settings.engine);
     assert(!display_settings.wide&&GetPrivateProfileIntW(L"Retro",L"Selected",-1,path)==7);
     assert(DeleteFileW(path));
-    std::puts(deck_renderer?"Deck Original/30/60 settings and migration OK":"Windows Auto/Original/30/60/90/120 settings and migration OK");
+    std::puts("Original/60 settings and migration OK");
 }

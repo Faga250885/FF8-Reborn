@@ -1,14 +1,14 @@
 # FF8 Reborn
 
-**[Descargar para Windows](https://github.com/Faga250885/FF8-Reborn/releases/latest/download/FF8-Reborn-Setup.exe)** · **[Descargar para Steam Deck](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.0-deck.32/FF8-Reborn-Deck-Setup)** · [Read in English](README.md) · [Galería de capturas](docs/GALERIA.md)
+**[Descargar para Windows](https://github.com/Faga250885/FF8-Reborn/releases/latest/download/FF8-Reborn-Setup.exe)** · **[Descargar para Steam Deck](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.5.0-deck.1/FF8-Reborn-Deck-Setup)** · [Read in English](README.md) · [Galería de capturas](docs/GALERIA.md)
 
-> [!WARNING]
-> **120 FPS y Pantalla ancha son experimentales.** Los FPS dependen de la escena y del tiempo de renderizado disponible. En **Pantalla** puedes elegir el encuadre original 4:3 y la cadencia original del juego.
+> [!IMPORTANT]
+> **Versión 1.5: el motor del juego corre a 60 FPS.** FF8 Reborn ya no genera cuadros intermedios. Ahora hace que el propio motor de FINAL FANTASY VIII avance y dibuje 60 veces por segundo en ciudades, en el mapamundi y en las batallas. En busca de estabilidad, esta versión ofrece **Original** o **60 FPS**; pronto trabajaremos en una versión de 120 FPS. [Cómo funciona y por qué es mejor](#el-motor-a-60-fps)
 
 > [!NOTE]
-> **Steam Deck sigue en desarrollo.** Las pruebas de juego en una Deck física confirmaron **30 FPS estables** en batallas, ciudades y mapamundi al elegir la opción de 30 FPS. Usa **Pantalla → Buscar actualizaciones** y reinicia el juego para instalar la [actualización de Deck](https://github.com/Faga250885/FF8-Reborn/releases/tag/v1.4.0-deck.32). Después selecciona **Pantalla → Velocidad de cuadros → 60 FPS**. En Deling, el mod ahora prepara el movimiento de los personajes mientras la GPU comprueba la imagen original. En ciudades y en el mapamundi también ajusta el movimiento al instante previsto de presentación durante las esperas cortas. Queda por confirmar que los 60 FPS se sostengan en todas las escenas en una Deck física.
+> **Steam Deck.** La versión 1.5.0-deck.1 lleva el mismo motor a 60 FPS. Está compilada y probada con el renderizador de Deck en un PC con Windows; todavía no se ha medido en una Deck física. Si la consola no alcanza 60 FPS en algún tipo de escena, el mod vuelve ahí al ritmo original del juego. Usa **Pantalla → Buscar actualizaciones** y reinicia el juego para instalar la [actualización de Deck](https://github.com/Faga250885/FF8-Reborn/releases/tag/v1.5.0-deck.1).
 
-FF8 Reborn es un mod visual gratuito para **FINAL FANTASY VIII Remastered** de Steam. Puedes elegir la cadencia original del juego o apuntar a 30 o 60 FPS en Steam Deck y a 30, 60, 90 o 120 FPS en Windows. También puedes ampliar la cámara de batallas y mapamundi y ajustar cómo se integran los personajes en los fondos prerenderizados. Los cambios se pueden probar mientras juegas.
+FF8 Reborn es un mod visual gratuito para **FINAL FANTASY VIII Remastered** de Steam. Hace que el motor del juego corra a 60 FPS en Windows y Steam Deck, sin generar cuadros, o te deja la cadencia original. También puedes ampliar la cámara de batallas y mapamundi y ajustar cómo se integran los modelos con los fondos prerenderizados. Todo se cambia desde el menú mientras juegas.
 
 **Compatibilidad con los seis idiomas del juego en Steam.** El menú de Reborn y sus avisos en pantalla siguen automáticamente el idioma del lanzador. [Inglés, español, francés, alemán, italiano y japonés](docs/GALERIA.md#menu-languages)
 
@@ -44,7 +44,54 @@ Abre el menú con **F8** o **Select + Start** y cambia los ajustes mientras jueg
 
 Estas vistas utilizan el renderizador actual del mod sobre una escena capturada del juego. También puedes ver el [instalador](#instalar-y-jugar), el [aviso y las pantallas de actualización](docs/GALERIA.md#settings-menu).
 
-## Novedades
+## El motor a 60 FPS
+
+**Qué hacía el mod hasta la versión 1.4.** El juego avanzaba a su ritmo original: 30 pasos por segundo en ciudades y mapamundi y 15 en batalla. El mod grababa las órdenes de dibujo de cada cuadro y las volvía a dibujar entre dos cuadros del juego con los vértices en posiciones intermedias. Era generación de cuadros por interpolación de geometría: las imágenes intermedias no las producía el juego. Para lograrlo había que emparejar los vértices de un cuadro con los del siguiente, comparar el resultado con la imagen del juego y mostrar el cuadro original cuando algo no cuadraba. Además, había que esperar al cuadro siguiente antes de poder interpolar, lo que añadía un paso de retraso.
+
+**Qué hace desde la versión 1.5.** El motor de la edición Remastered es el ejecutable de PC de 2013 traducido a funciones nativas dentro de `FFVIII_EFIGS.dll`. El mod intercepta los bucles de ese motor y los hace avanzar a 60 pasos por segundo. En ciudades, mapamundi y batallas, los escenarios y modelos 3D de cada cuadro los dibuja el juego. Las dos excepciones, los efectos de magia y Triple Triad, se explican abajo.
+
+| Escena | Hasta la 1.4 | Desde la 1.5 |
+| --- | --- | --- |
+| Ciudades | 30 pasos por segundo y cuadros interpolados por el mod. | El bucle del juego corre a 60 pasos por segundo con un temporizador de alta resolución (el limitador original espera en milisegundos enteros y no puede sostener 16,7 ms). Los guiones de la escena conservan su cadencia de 30 por segundo. En cada paso, el desplazamiento y el avance de la animación valen la mitad, y el motor construye la pose mezclando los dos fotogramas clave vecinos. |
+| Mapamundi | 30 pasos por segundo y cuadros interpolados por el mod. | El bucle corre a 60. La posición, el rumbo y la cámara avanzan la mitad en cada paso y el resto se arrastra al siguiente. Los objetos errantes, las texturas animadas y el contador de pasos, del que dependen los encuentros, se ejecutan un paso sí y otro no: la velocidad del juego y la frecuencia de combates no cambian. |
+| Batallas | 15 pasos por segundo y cuadros interpolados por el mod. | La lógica sigue a 15 pasos por segundo, así que las barras de turno, el daño, las ventanas de entrada y la duración de las animaciones son las originales. Entre dos pasos, el motor vuelve a dibujar tres veces el escenario y todos los modelos (grupo, enemigos, G.F. y modelos adicionales) con la cámara, la matriz de cada actor y sus huesos en valores intermedios. Los cambios de plano se detectan y no se mezclan. |
+| Entrada a batalla | Remolino y barrido a 30. | El remolino y el barrido avanzan a 60 con medios pasos, y la pantalla de carga se presenta a 60 en lugar de a 15. |
+| Triple Triad | 15 pasos por segundo y cuadros interpolados por el mod. | El minijuego conserva sus 15 pasos por segundo. Sus cartas y su cursor son planos, así que el mod los presenta a 60 colocándolos en posiciones intermedias, igual que los efectos de magia. |
+| Menús del juego | Entre 50 y 60 FPS, igualados a 60 por el mod. | El juego los dibuja a su ritmo propio: entre 55 y 60 FPS con el menú abierto, y algo menos durante el segundo en que se abre o se cierra. |
+| Vídeos | Cadencia original. | Cadencia original. |
+
+**Un matiz en los efectos de magia.** Las llamas, chispas y demás efectos de batalla son polígonos 2D que el motor crea una vez por paso de lógica, es decir, 15 veces por segundo. Para que no desentonen junto a modelos que se mueven a 60, el mod los localiza en la lista de dibujo del motor, empareja cada pieza con la del paso anterior y la coloca en posiciones intermedias. Las piezas que comparten un borde forman una superficie, como una ola, una placa de hielo o un abanico de luz, y cada esquina de esa superficie tiene que ir a un solo sitio o se abriría una grieta en la unión. La pieza que no tiene pareja, o cuya pareja no coincide con la de sus vecinas, viaja con ellas; la superficie en la que coinciden muy pocas conserva entera el paso del motor. Junto con Triple Triad, es la única parte de la imagen cuya posición calcula el mod. El HUD y los menús de batalla se dibujan tal cual en cada cuadro, en pantalla ancha y en 4:3.
+
+**Por qué es mejor que la generación de cuadros.**
+
+- Cada cuadro 3D lo dibuja el motor a partir de su propio estado. Desaparecen los fallos típicos de emparejar dos cuadros: triángulos estirados, parpadeos del HUD y cuadros retenidos cuando la comprobación fallaba.
+- En ciudades y mapamundi cada cuadro es un paso real del juego: no hay que esperar al cuadro siguiente y desaparece el paso de retraso que añadía la interpolación. En batalla, las poses intermedias se siguen calculando entre el paso de lógica anterior y el actual.
+- No cuesta más. En un Ryzen 5 7600X con una RTX 5070 a 1280 × 720, la misma ruta de 87 segundos consumió prácticamente la misma CPU, GPU y energía que la versión 1.4.35 a 60 FPS (unos 30 W en ambos casos). Volver a dibujar una batalla entre dos pasos lleva entre 0,5 y 2,7 ms, y colocar los efectos de magia, 0,2 ms de media.
+- La cadencia se mantiene. En esas pruebas se midieron 60 cuadros por segundo en ciudades y mapamundi, y entre 55 y 60 en cada segundo de batalla, también durante la carga del combate. La excepción es el momento más pesado de dos invocaciones, descrito en Límites conocidos.
+
+**Por qué 60 y todavía no 120.** 60 es el doble exacto del ritmo de ciudades y mapamundi y el cuádruple del de batalla, y es la cadencia que hemos podido comprobar en todo el juego. La opción de 120 FPS de las versiones anteriores dependía de la generación de cuadros y se retira con ella. Una versión de 120 FPS con este mismo método está en preparación.
+
+**Si el equipo no llega a 60.** Con el motor a 60, un cuadro que tarda más de 16,7 ms retrasaría el juego. En batalla, un momento que no cabe, como un efecto de más de mil piezas que el motor dibuja de nuevo en cada cuadro, se muestra en la mitad de cuadros mientras dura: 30 por segundo, cada uno dibujado por el motor, con la batalla a su velocidad normal. Vuelve a 60 un cuarto de segundo después de que los cuadros quepan otra vez. Más allá de eso, el mod vigila el intervalo entre cuadros. Si la mayoría de los cuadros llega tarde, por ejemplo con una pantalla a 50 Hz o con un límite de 40 FPS en Steam Deck, vuelve al ritmo original del juego en ese tipo de escena y lo anota en `FF8_geometry.log`. En F8 puedes elegir 60 FPS de nuevo.
+
+**Edición japonesa.** El motor a 60 está disponible para `FFVIII_EFIGS.dll` (inglés, español, francés, alemán e italiano). Con el motor japonés, la opción de 60 FPS sigue usando la interpolación de la versión anterior.
+
+**Límites conocidos.** En el PC de pruebas, la tormenta de Quezacotl (de 2 a 4 segundos) y la llegada de Doomtrain (unos 6 segundos) dibujan más de mil piezas por cuadro y se muestran a 30 cuadros por segundo; después vuelven a 60. Algunos efectos de invocaciones y magias están hechos para la imagen 4:3. En pantalla ancha, la ola y los rayos de luz de Sirena o el campo de hielo de Shiva terminan donde terminaba la imagen 4:3, igual que en versiones anteriores. Triple Triad conserva su tablero 4:3 entre barras laterales.
+
+## Novedades de la versión 1.5
+
+- **El motor a 60 FPS sustituye a la generación de cuadros (Windows 1.5.0 y Steam Deck 1.5.0-deck.1).** **Pantalla → Velocidad de cuadros** ofrece **Original** o **60 FPS**. Con 60 FPS es el motor del juego el que corre a esa cadencia. [Explicación técnica](#el-motor-a-60-fps)
+- **Ajustes guardados.** Si tenías 30, 90, 120 o Auto, el mod pasa a 60 FPS. Si tenías **Original**, se conserva.
+- **Modelos de batalla a 60.** El grupo, los enemigos, los G.F. y los modelos adicionales, como Ángelo, se dibujan en cada cuadro con poses intermedias que calcula el motor.
+- **Efectos de magia más suaves.** Las piezas de cada efecto se colocan en posiciones intermedias entre dos pasos de lógica.
+- **Entrada a batalla.** El contador ya no cae a 15 FPS mientras se carga el combate. El destello de los encuentros del mapamundi ocupa todo el ancho en pantalla ancha.
+- **Protección de ritmo.** Un momento de batalla demasiado pesado para 60 FPS se muestra a 30 mientras dura y vuelve a 60 por sí solo. Si el equipo o la pantalla no sostienen 60 FPS en general, el mod vuelve al ritmo original en ese tipo de escena en lugar de ralentizar el juego.
+- **Mismo renderizador en Windows y Steam Deck.** Windows usa ahora el renderizador directo que ya empleaba la Deck.
+- **Instaladores.** El instalador de Windows y el de Steam Deck reconocen todas las versiones publicadas y actualizan sobre cualquiera de ellas.
+
+Probado en Windows en pantalla ancha con los límites de Squall, Zell, Irvine, Rinoa y Seifer, el menú del límite de Selphie, Sanctus, Fulgor, Meteo, Artema, Apocalipsis y Electro++, y los 16 G.F.; y en 4:3 con una batalla del mapamundi, Renzokuken, Shiva, los menús del juego y una partida de Triple Triad. La compilación de Deck ejecutó una invocación, un límite, una batalla del mapamundi y una partida de Triple Triad con el renderizador de Deck en un PC con Windows. Aún sin probar: una Steam Deck física, la edición japonesa y los vehículos del mapamundi.
+
+<details>
+<summary>Cambios de las versiones 1.4, basadas en interpolación de cuadros</summary>
 
 - **Costa, cámara de batalla y barras (Windows y Steam Deck).** Al girar la cámara del mapamundi, el juego conserva terreno un poco más allá de los bordes superior e inferior. Si la interpolación fuera a abrir un hueco en la costa, el mod muestra el cuadro intacto del juego hasta el siguiente par. En batalla se comprueba a qué combatiente pertenece cada vértice después de reconstruir el movimiento y se respetan los cortes de plano cuando desaparece el escenario. La barra de combate toma el color del interior de cada pieza de su textura para evitar líneas en el relleno.
 
@@ -73,34 +120,35 @@ En 66 pares de cuadros de batalla grabados, la comprobación detectó triángulo
 
 En pantalla ancha, las dos pantallas de título aprovechan la altura disponible. En el título negro, las llamas dibujadas para cada lateral se extienden hasta los bordes y se funden junto al emblema original. El fondo del título blanco ocupa todo el ancho y ambos logos conservan sus proporciones. La selección de ranura y la lista de partidas se ajustan como el menú del juego.
 
+</details>
+
 ## Funciones generales
 
-[![Pantalla ancha, objetivo de 120 FPS, mapa y laterales difuminados](docs/images/features.gif)](docs/GALERIA.md#features)
+[![Pantalla ancha, mapa y laterales difuminados](docs/images/features.gif)](docs/GALERIA.md#features)
 
 [Ver las capturas, la medición de FPS y los ejemplos a tamaño completo](docs/GALERIA.md#features).
+
+La animación se grabó con la versión 1.4, que todavía ofrecía un objetivo de 120 FPS.
 
 ## Steam Deck (SteamOS, experimental)
 
 | Cadencia | Ciudades y mapamundi | Batallas |
 | --- | --- | --- |
-| **Original** (predeterminada) | El juego dibuja a su ritmo habitual, normalmente unos 30 FPS. | El juego muestra el combate a su ritmo habitual, normalmente unos 15 FPS. |
-| **30 FPS** | Usa los cuadros que dibuja el propio juego al mismo ritmo que en Original, también en pantalla ancha. | Interpola el movimiento entre poses compatibles de la animación original de 15 FPS para mostrar una imagen cada 33,3 ms. Los ataques y sus ventanas de entrada siguen el reloj del juego. |
-| **60 FPS (experimental)** | Interpola el movimiento entre cuadros nativos compatibles. | Apunta a mostrar un cuadro cada 16,7 ms durante las animaciones compatibles. |
+| **Original** | El juego dibuja a su ritmo habitual, normalmente unos 30 FPS. | El juego muestra el combate a su ritmo habitual, normalmente unos 15 FPS. |
+| **60 FPS** (predeterminada en instalaciones nuevas) | El motor del juego corre a 60 pasos por segundo. | La lógica sigue a 15 pasos por segundo y el motor dibuja 60 cuadros por segundo con poses intermedias. |
 
-A 60 FPS, la Deck usa el mismo sistema de presentación que Windows en los menús, Triple Triad y las transiciones a batalla. El barrido mezcla imágenes consecutivas y conserva las proporciones de la escena anterior. Los menús estáticos pueden repetir una imagen. Las películas mantienen su cadencia original. En cambios de plano y cuadros de combate que no se puedan emparejar de forma fiable, puede mantenerse la imagen original. En una escena grabada con seis personajes, el mod evitó 414 de 447 copias de geometría en un cuadro y conservó la imagen completa.
-
-En una batalla grabada de 42 segundos a 1280 × 800 en Windows, la versión 1.4.0-deck.4 envió 30,00 cuadros/s. Al subir a 53 ms el trabajo simulado por cada ciclo de combate, envió 29,51 cuadros/s y el percentil 99 del intervalo entre imágenes llegó a 52,39 ms.
+La Deck usa el mismo motor a 60 FPS que Windows. [Cómo funciona](#el-motor-a-60-fps). Las películas mantienen su cadencia original. La versión 1.5.0-deck.1 se probó con el renderizador de Deck en Windows y aún no se ha medido en una Deck física. Si la consola no sostiene 60 FPS, por ejemplo con el límite de la consola en 40 FPS, el mod vuelve al ritmo original en ese tipo de escena.
 
 ### Instalar o actualizar en Steam Deck
 
-Si tienes la versión **1.4.0-deck.1** o posterior, pulsa **View + Menu → Check for updates → Download update**. Cuando aparezca **Update ready**, cierra FFVIII y su lanzador y vuelve a abrir el juego. Si ya tenías seleccionado **Original**, se conserva. Para instalar por primera vez, sigue estos pasos.
+Si tienes la versión **1.4.0-deck.1** o posterior, pulsa **View + Menu → Check for updates → Download update**. Cuando aparezca **Update ready**, cierra FFVIII y su lanzador y vuelve a abrir el juego. Si ya tenías seleccionado **Original**, se conserva; si tenías 30 o 60 FPS, pasas a los 60 FPS del motor. Para instalar por primera vez, sigue estos pasos.
 
 1. Instala **FINAL FANTASY VIII Remastered** en Steam. Cierra el juego y su lanzador.
-2. Cambia al modo Escritorio y descarga [FF8-Reborn-Deck-Setup](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.0-deck.32/FF8-Reborn-Deck-Setup).
+2. Cambia al modo Escritorio y descarga [FF8-Reborn-Deck-Setup](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.5.0-deck.1/FF8-Reborn-Deck-Setup).
 3. En Dolphin, haz clic derecho sobre el archivo. En **Propiedades → Permisos**, marca **Es ejecutable** y pulsa **Aceptar**.
 4. Abre el archivo con doble clic y pulsa **Install**. Cuando termine, vuelve al modo Juego y abre FFVIII desde Steam. Pulsa **Vista + Menú** a la vez para abrir los ajustes del mod.
 
-El instalador reconoce las bibliotecas de Steam, incluidas las de la microSD. Si te pide localizar una biblioteca, elige la carpeta que contiene `steamapps`. Para quitar el mod, cierra el juego, abre de nuevo el instalador y elige **Uninstall**. La interfaz usa Python 3.8 o superior y Zenity. También está disponible el [instalador de línea de comandos](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.0-deck.32/FF8-Reborn-Deck.pyz).
+El instalador reconoce las bibliotecas de Steam, incluidas las de la microSD. Si te pide localizar una biblioteca, elige la carpeta que contiene `steamapps`. Para quitar el mod, cierra el juego, abre de nuevo el instalador y elige **Uninstall**. La interfaz usa Python 3.8 o superior y Zenity. También está disponible el [instalador de línea de comandos](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.5.0-deck.1/FF8-Reborn-Deck.pyz).
 
 Si acabamos de publicar una versión y ves **Up to date**, compara **Display → Installed version** con la versión de Steam Deck que aparece arriba. GitHub puede tardar unos minutos en mostrarla al juego. Pulsa **Check for updates** de nuevo. Si la fila cambia a **Download update**, pulsa **A** otra vez para descargarla. También puedes cerrar FFVIII y usar **Update or repair** en el instalador de modo Escritorio para actualizar conservando tus ajustes.
 
@@ -112,14 +160,12 @@ El instalador reconoce la edición GOG. Si encuentra ambas tiendas, permite eleg
 
 ## Requisitos para Windows
 
-FF8 Reborn aún no tiene una GPU mínima medida para 60 o 120 FPS. A 120 FPS, la CPU y la GPU disponen de unos 8,3 ms por cuadro. Influyen la resolución y la complejidad de la escena. En una prueba de diez segundos en el mapamundi a 2560 × 1440, un Ryzen 5 7600X con una RTX 5070 promedió 118,2 FPS mostrados en pantalla. [Medición de FPS](docs/GALERIA.md#frame-rate)
-
-La versión 1.4.21 de Windows reduce las copias de los búferes de imagen y lee juntas las dos muestras que validan cada escena. En una prueba con una RTX 5070, la mediana para dibujar cuatro cuadros intermedios de la misma batalla bajó de **10,34 a 9,35 ms a 1080p** y de **9,71 a 8,77 ms a 4K**. Son tiempos de renderizado de una escena grabada. Las comparaciones de escenarios prerenderizados, mapamundi y batalla a 1080p, 1440p y 4K dieron los mismos resultados de color, profundidad y máscaras.
+FF8 Reborn aún no tiene una CPU o GPU mínima medida para 60 FPS. Con el motor a 60, el equipo dispone de 16,7 ms por cuadro. En un Ryzen 5 7600X con una RTX 5070 a 1280 × 720, el trabajo añadido por cuadro en batalla fue de 0,5 a 2,7 ms para volver a dibujar la escena y 0,2 ms de media para los efectos de magia. Si tu equipo no sostiene 60 FPS, el mod vuelve al ritmo original del juego en ese tipo de escena.
 
 - Un PC con Windows y la cuenta de Steam propietaria de [FINAL FANTASY VIII Remastered (app 1026680)](https://store.steampowered.com/app/1026680/FINAL_FANTASY_VIII__REMASTERED/).
 - La edición compatible de Steam para Windows con `FFVIII_EFIGS.dll`. El instalador comprueba el motor y la DLL de audio original. La edición de PC de 2013 y la de PlayStation usan otros motores.
 - Inicia el juego desde Steam. Al arrancar, el mod comprueba la aplicación, la licencia y la cuenta propietaria. Una copia prestada o de fin de semana gratuito no activa el mod. La descarga contiene únicamente el mod.
-- Para ver 120 FPS, usa una pantalla de al menos 120 Hz y selecciona esa frecuencia en Windows. Los cuadros que llegan a pantalla dependen de la escena, la GPU y el monitor.
+- Para 60 FPS, usa una pantalla de al menos 60 Hz. A menos de 60 Hz el mod vuelve al ritmo original del juego.
 
 ## Instalar y jugar
 
@@ -133,16 +179,14 @@ La versión 1.4.21 de Windows reduce las copias de los búferes de imagen y lee 
 
 [Ver el menú actual, los avisos y las pantallas de actualización](docs/GALERIA.md#settings-menu).
 
-**Auto** es el ajuste predeterminado en una instalación nueva de Windows. Apunta a **30 FPS** por debajo de 60 Hz, **60 FPS** a partir de 60 Hz, **90 FPS** a partir de 90 Hz y **120 FPS** a partir de 120 Hz. Si Windows informa 59, 89 o 119 Hz, se toma la frecuencia nominal correspondiente. Por ejemplo, en un monitor de 75 Hz verás **Auto · 60 FPS** y en uno de 144 Hz, **Auto · 120 FPS**. Cuando Windows no informa la frecuencia, Auto usa 60 FPS. Auto sigue el monitor donde está abierto el juego. Se conserva la selección manual que ya tengas guardada y puedes elegir 120 FPS manualmente desde el menú.
-
-Windows 1.4.1 aprovecha una mejora de Steam Deck que evita repetir ajustes de OpenGL al dibujar el juego. En nueve grabaciones de ciudades, mapamundi y batallas, los 324 cuadros comparados coincidieron en color, profundidad y esténcil. En una batalla a 1080p con una GeForce RTX 5070, el tiempo mediano para volver a dibujar un cuadro con un búfer de vértices bajó de 2,95 a 2,73 ms. La prueba de batalla a 60 FPS mantuvo su objetivo. A 120 FPS, las batallas usan la ruta de renderizado anterior porque dio un ritmo más estable en pruebas repetidas.
+**60 FPS** es el ajuste predeterminado en una instalación nueva. Si una versión anterior tenía guardado 30, 90, 120 o Auto, la 1.5 lo convierte en 60 FPS. **Original** se conserva. Puedes cambiarlo en cualquier momento en **Pantalla → Velocidad de cuadros**; el cambio se aplica al instante, sin reiniciar.
 
 ## Opciones
 
 | Opción del menú | Para qué sirve |
 | --- | --- |
-| Frame rate | Elige **Auto**, **Original**, **30**, **60**, **90** o **120 (experimental)** en Windows, y **Original**, **30** o **60 (experimental)** en Deck. El mod dibuja cuadros intermedios para los movimientos compatibles. Se mantienen los tiempos de animación y de entrada en combate. Algunos cuadros pueden mostrarse a su cadencia original. |
-| FPS counter | Muestra los FPS arriba a la izquierda con tipografía pixelada. Elige **Off** (predeterminado), **Small**, **Medium** o **Large**. Cuenta los cuadros que presenta el juego, incluidos los intermedios, y actualiza la cifra aproximadamente dos veces por segundo. |
+| Frame rate | Elige **Original** o **60 FPS**. Con 60 FPS, el motor del juego corre a 60 pasos por segundo en ciudades, mapamundi y batallas; no se generan cuadros. Se mantienen los tiempos de animación y de entrada en combate. Los vídeos conservan su cadencia. |
+| FPS counter | Muestra los FPS arriba a la izquierda con tipografía pixelada. Elige **Off** (predeterminado), **Small**, **Medium** o **Large**. Cuenta los cuadros que presenta el juego y actualiza la cifra aproximadamente dos veces por segundo. |
 | Aspect ratio | **Widescreen (experimental)** amplía la cámara de batallas y mapamundi. **Original (4:3)** recupera el encuadre original. |
 | Blurred sidebars | Disponible en todos los escenarios prerenderizados en pantalla ancha. Rellena los márgenes con colores de la escena, incluidos los personajes cerca de los bordes. Deling se muestra como ejemplo. |
 | Full-screen map | Alterna entre el mapa **Original** y el atlas ilustrado **Reborn**. El mapa completo queda centrado y conserva sus proporciones. |
