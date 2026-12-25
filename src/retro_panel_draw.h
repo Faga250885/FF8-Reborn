@@ -202,7 +202,7 @@ static std::wstring texture_help(const TextureView& view){
         swprintf(text,std::size(text),L"%d%%",view.percent);
         return menu_locale::format(L"Download paused at {}. Enter / A resumes it.",text);
     case texture_verifying:return menu_locale::text(L"Checking the downloaded file and its checksum.");
-    case texture_installed:return menu_locale::text(L"Sharper textures for all 3D. Changes apply as new areas load.");
+    case texture_installed:return menu_locale::text(L"Sharper textures for all 3D. Optional download.");
     case texture_update:return menu_locale::text(L"Sharper textures for all 3D. Optional download.");
     default:
         return view.total_kib?menu_locale::format(L"Sharper textures for all 3D. Optional download of {}.",gigabytes(view.total_kib)):

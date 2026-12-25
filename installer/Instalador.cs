@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("FF8 Reborn Installer")]
 [assembly: AssemblyProduct("FF8 Reborn")]
-[assembly: AssemblyVersion("1.6.1.0")]
+[assembly: AssemblyVersion("1.6.2.0")]
 
 internal static class Juego {
     internal const string Nombre = "FINAL FANTASY VIII Remastered";
@@ -53,6 +53,7 @@ internal static class Juego {
     const string RebornEnglish = "42ED54AD00B57263C9108B2B42EC7E7E36CB67C470903A8AB487C068E76A035F";
     static bool EsAnterior(string firma) {
         switch(firma) {
+            case "FB2051176C5CBAD450AC9A661F5A43B68F4FE8AF8F4A80C246DE379B21B428AE": // v1.6.1
             case "7F5EB35789C4883156104F443FB65036C3D8A8DBEAC32F69B99CC9B029C7C799": // v1.6.0
             case "B62E2B37A3740F7865B13603C916377A17E811322B963AD41A1F4BD850FF7486": // v1.5.0
             case "3680E159536756C03829A8263982568147E23EC54A0E12617FA23C87C3BDF632": // v1.4.35
