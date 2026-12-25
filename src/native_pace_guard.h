@@ -18,12 +18,19 @@ struct NativePaceGuard {
     double late_share=0, interval_sum=0, measured_average=0;
     unsigned measured_ticks=0;
 
-    static double nominal(int mode){
+    // The engine itself runs at 60 (engine_rate.h): every gameplay frame is a tick of 1/60 s,
+    // and a frame that takes longer slows the game by as much. A display held under 60 Hz
+    // (50 Hz, a 40 Hz cap) counts as late there.
+    bool fast=false;
+    double nominal(int mode) const {
+        if(fast&&gameplay(mode))return 1./60.;
         return mode==1||mode==2?1./30.:mode==3?1./15.:0.;
     }
-    static bool is_late(int mode,double interval){
-        return interval>nominal(mode)*1.45;
+    bool is_late(int mode,double interval) const {
+        return interval>nominal(mode)*(fast?1.15:1.45);
     }
+    // The probe that only gave up the engine's 60 found the game still late: measure once more.
+    void probe_again(double time){state=State::probing;quiet_until=0;reset_window(time);}
     void reset_window(double time){window_start=time;ticks=late=0;interval_sum=0;}
 
     // The user selected new settings. Watch them again without delay.

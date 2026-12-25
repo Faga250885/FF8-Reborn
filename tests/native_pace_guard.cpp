@@ -1,4 +1,5 @@
 #include <cassert>
+#include <initializer_list>
 #include "../src/native_pace_guard.h"
 
 using Event=NativePaceGuard::Event;
@@ -111,5 +112,32 @@ int main(){
         assert(run(guard,time,1,1./15.,5,true)==Event::probe);
         assert(run(guard,time,6,1./60.,7,false)==Event::resume);
         assert(guard.state==State::watching&&guard.trips==0);
+    }
+    // The engine itself at 60: a display held at 40 or 50 Hz would slow the game, and the
+    // game's own frame rate is on time there.
+    for(const double hz:{40.,50.}){
+        NativePaceGuard guard;double time=1;guard.fast=true;
+        assert(run(guard,time,1,1./hz,5,true)==Event::probe);
+        guard.fast=false;
+        assert(run(guard,time,1,1./30.,5,false)==Event::suspend);
+    }
+    // 60 Hz with the usual jitter and a missed refresh now and then is on time.
+    {
+        NativePaceGuard guard;double time=1;guard.fast=true;
+        for(int i=0;i<3600;++i){
+            const double interval=i%12?1./60.+(i%3)*.0008:1./30.;
+            time+=interval;
+            assert(guard.observe(3,interval,time,true,true)==Event::none);
+        }
+    }
+    // Still late at the game's own frame rate: the second probe measures the rest of the mod.
+    {
+        NativePaceGuard guard;double time=1;guard.fast=true;
+        assert(run(guard,time,2,1./25.,5,true)==Event::probe);
+        guard.fast=false;
+        assert(run(guard,time,2,1./14.,5,false)==Event::resume);
+        guard.probe_again(time);
+        assert(guard.state==State::probing);
+        assert(run(guard,time,2,1./30.,5,false)==Event::suspend);
     }
 }

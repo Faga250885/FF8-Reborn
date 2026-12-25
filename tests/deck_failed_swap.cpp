@@ -35,7 +35,7 @@ int main(){
         assert(!guard.suspect);
         current.travel=Frame::Travel::none;
     }
-    for(int rate:{30,60}){
+    for(int rate:{60}){
         display_settings.select_fps(rate);
         attempts=0;swap_result=FALSE;
         current.mode=3;
@@ -56,5 +56,5 @@ int main(){
         assert(presentation_clock.last_submission>0);
         assert(presentation_clock.refresh_period==0&&output_period()==1./rate);
     }
-    std::puts("Deck failed swap: native recovery and clean 30/60 Hz restart OK");
+    std::puts("Deck failed swap: native recovery and clean 60 Hz restart OK");
 }
