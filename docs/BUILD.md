@@ -20,13 +20,26 @@ Other diagnostic markers, each read once when the game starts: `FF8_geometry_nof
 
 ## Publish an in-game update
 
-1. Set the channel's release tag and increase its build number in `src/update_version.h`. Windows uses stable tags such as `v1.5.0`. Steam Deck uses tags such as `v1.5.0-deck.1`. Each channel compares its own build numbers.
+1. Set the channel's release tag and increase its build number in `src/update_version.h`. Windows uses stable tags such as `v1.6.0`. Steam Deck uses tags such as `v1.6.0-deck.1`. Each channel compares its own build numbers.
 2. Run the build script. It creates the regular installers, a renderer for each channel and two small feeds in `dist/updates/`.
 3. Upload the installer and the matching `FF8-Reborn-windows.dll` or `FF8-Reborn-deck.dll` to the release for that exact tag. Keep published assets immutable. Verify their SHA-256 digests against the build.
 4. After the assets are downloadable, copy the matching `windows.txt` or `deck.txt` from `dist/updates/` into `updates/` and publish it on `main`.
 5. Before announcing the in-game update, fetch the public feed from the same URL as the installed mod and compare its build, tag and SHA-256 with the published renderer. GitHub can serve a cached copy of the previous feed for several minutes after the push. Check again if the previous build is still listed. [Steam Deck feed](https://raw.githubusercontent.com/Faga250885/FF8-Reborn/main/updates/deck.txt) · [Windows feed](https://raw.githubusercontent.com/Faga250885/FF8-Reborn/main/updates/windows.txt).
 
 Starting with Windows 1.4.2 and Steam Deck 1.4.0-deck.8, the renderer reads the platform's release feed once at startup. The menu also supports a manual check. Choosing **Download update** starts the renderer download. The mod verifies the SHA-256 digest, platform and build, writes the renderer alongside the installed base, then atomically selects it for the next launch. The installed base verifies the selection again before loading it. An installer is still required for releases that change the bootstrap format.
+
+## Publish the HD texture pack
+
+The optional textures are not part of the installer. The menu row **Display → HD textures** downloads them from a release of their own, so a new mod version does not make anyone download them again.
+
+1. Build the four pack files (`FF8_texhd.idx`, `FF8_texhd.dat`, `FF8_texhd_parts.idx`, `FF8_texhd_parts.dat`) and put them in one folder.
+2. Run `installer/prepare-textures.ps1 -Source <folder> -Number <n>`. It cuts the files into 32 MiB pieces in `dist/textures-<n>/` and writes the list `dist/updates/textures.txt`: the pack number, the piece size, each file's size and the SHA-256 of every piece.
+3. Create the release `textures-<n>` and upload every piece to it. Keep published pieces immutable: a changed pack gets the next number and a new release.
+4. After the pieces are downloadable, copy `dist/updates/textures.txt` to `updates/textures.txt` and publish it on `main`. The mod reads it from `raw.githubusercontent.com` and the pieces from the release named in it.
+
+The download keeps its place in `FF8_texhd.download` next to the game and the unfinished files in `*.part`. When the last piece is verified the files take their final names and `FF8_texhd.txt` records the installed pack number. `[Display] HDTextures=0` in `FF8-Horizonte.ini` turns the installed pack off. Uninstalling the mod removes all of these files.
+
+To test without GitHub, build with `-DGEO_TEXTURE_TEST_ORIGIN`: that build reads the list and the pieces over plain HTTP from `127.0.0.1` on the port in the environment variable `FF8_TEXTURE_TEST_PORT`, at the same paths. Never ship that build.
 
 ## Troubleshooting a Steam Deck black flash
 

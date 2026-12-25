@@ -3,7 +3,7 @@
 namespace retro_panel_draw {
 #include "ffvi_menu_canvas.h"
 static Surface panel;
-static std::array<int,52> last_state{};
+static std::array<int,57> last_state{};
 static unsigned last_update_revision=0;
 static bool painted=false;
 constexpr int display_width=256,filter_width=256,side_width=126;
@@ -151,6 +151,62 @@ static void draw_update(Canvas& c,int selected,retro_panel::UpdateState update,U
         }
     }
 }
+// The row of the optional pack of sharper textures: what it offers and how far a download is.
+struct TextureView {retro_panel::TextureState state;int percent;unsigned received_kib,total_kib;};
+static TextureView texture_view(){
+    using namespace retro_panel;
+    TextureView view{texture_status?texture_status():texture_absent,0,0,0};
+    if(texture_progress)texture_progress(view.received_kib,view.total_kib);
+    if(view.state==texture_verifying||view.state==texture_installed)view.percent=100;
+    else if(view.total_kib)view.percent=int(std::min<uint64_t>(99,uint64_t(view.received_kib)*100/view.total_kib));
+    return view;
+}
+static std::wstring gigabytes(unsigned kib){
+    wchar_t text[24];
+    swprintf(text,std::size(text),L"%.1f GB",kib/1048576.);
+    return text;
+}
+static void draw_textures(Canvas& c,int selected,const TextureView& view){
+    using namespace retro_panel;
+    const int y=row_top(Textures,false),right=display_width-9;
+    wchar_t value[48]{};
+    COLORREF colour=ink;
+    switch(view.state){
+    case texture_installed:lstrcpynW(value,menu_locale::text(display_settings.hd_textures?L"On":L"Off"),int(std::size(value)));break;
+    case texture_absent:lstrcpynW(value,menu_locale::text(L"Download"),int(std::size(value)));break;
+    case texture_downloading:case texture_verifying:swprintf(value,std::size(value),L"%d%%",view.percent);break;
+    case texture_paused:swprintf(value,std::size(value),L"%ls · %d%%",menu_locale::text(L"Paused"),view.percent);break;
+    case texture_error:lstrcpynW(value,menu_locale::text(L"Download failed"),int(std::size(value)));colour=warning;break;
+    default:break;
+    }
+    row_label(c,Textures,selected,y,display_row,menu_locale::text(L"HD textures"),value,right,ink,colour);
+    if(view.state==texture_downloading||view.state==texture_verifying||view.state==texture_paused){
+        const int top=y+display_row-3;
+        c.box(left,top,right,top+3,track);
+        c.box(left,top,left+(right-left)*view.percent/100,top+3,view.state==texture_paused?muted:mint);
+    }
+}
+static std::wstring texture_help(const TextureView& view){
+    using namespace retro_panel;
+    wchar_t text[128]{};
+    switch(view.state){
+    case texture_error:
+        if(texture_detail)texture_detail(text,std::size(text));
+        return text[0]?text:menu_locale::text(L"Couldn't download the HD textures. Try again.");
+    case texture_checking:return menu_locale::text(L"Connecting to GitHub…");
+    case texture_downloading:
+        swprintf(text,std::size(text),L"%.1f / %.1f GB",view.received_kib/1048576.,view.total_kib/1048576.);
+        return menu_locale::format(L"{} downloaded. Enter / A pauses. You can keep playing.",text);
+    case texture_paused:
+        swprintf(text,std::size(text),L"%d%%",view.percent);
+        return menu_locale::format(L"Download paused at {}. Enter / A resumes it.",text);
+    case texture_verifying:return menu_locale::text(L"Checking the downloaded file and its checksum.");
+    case texture_installed:return menu_locale::text(L"Sharper textures for all 3D. Changes apply as new areas load.");
+    default:
+        return view.total_kib?menu_locale::format(L"Sharper textures for all 3D. Optional download of {}.",gigabytes(view.total_kib)):
+                              menu_locale::text(L"Sharper textures for all 3D. Optional download.");
+    }
+}
 static void draw_display(Canvas& c,int selected,retro_panel::UpdateState update,UpdateMeter meter,const std::wstring& available){
     using namespace retro_panel;
     const wchar_t* counter_sizes[]={menu_locale::text(L"Off"),menu_locale::text(L"Small"),menu_locale::text(L"Medium"),menu_locale::text(L"Large")};
@@ -160,6 +216,7 @@ static void draw_display(Canvas& c,int selected,retro_panel::UpdateState update,
         fps.c_str(),display_settings.field_sides?menu_locale::text(L"On"):menu_locale::text(L"Off"),counter_sizes[display_settings.fps_counter]};
     for(int i=Map;i<=Counter;++i)
         row_label(c,i,selected,row_top(i,false),display_row,labels[i-Map],values[i-Map],display_width-9);
+    draw_textures(c,selected,texture_view());
     draw_update(c,selected,update,meter,available);
 }
 static void draw_filter(Canvas& c,const RetroSettings& s,int selected,int w,int h,int footer){
@@ -260,6 +317,7 @@ static std::wstring help(int selected,const RetroSettings& s,retro_panel::Update
     using namespace retro_panel;
     if(failed)return menu_locale::text(L"Couldn’t save your changes. Try again.");
     if(selected==ReportBug)return menu_locale::text(L"Open the bug report form.");
+    if(selected==Textures)return texture_help(texture_view());
     if(selected==ModUpdate){
         wchar_t detail[96]{};
         if(update_detail)update_detail(detail,std::size(detail));
@@ -356,7 +414,8 @@ static void render(Canvas& c,const RetroSettings& s,int selected,bool bypass,boo
     }
     c.window(0,footer,mw,footer_height,false,false);
     c.paragraph(hint,9,footer+6,mw-9,2,
-                !choose&&(failed||(update_prompt&&update_close_failed)||(record&&(shortcut_too_many||shortcut_conflict))||(selected==ModUpdate&&update==update_error))?warning:ink);
+                !choose&&(failed||(update_prompt&&update_close_failed)||(record&&(shortcut_too_many||shortcut_conflict))||(selected==ModUpdate&&update==update_error)||
+                           (selected==Textures&&texture_status&&texture_status()==texture_error))?warning:ink);
 
     const wchar_t* keys[][2]={{L"L1 R1",menu_locale::text(L"Section")},{L"↑ ↓",menu_locale::text(L"Navigate")},{L"← →",menu_locale::text(L"Adjust")},{L"A",menu_locale::text(L"Select")},{L"B",menu_locale::text(L"Close")}};
     const int sx=mw+menu_gap,ky=main_y;
@@ -422,7 +481,8 @@ static bool draw(const RetroSettings& settings,int selected,GLuint target,int w,
     const bool failed=retro_panel::save_failed();
     const auto update=page==retro_panel::Section::Display&&retro_panel::update_status?
         retro_panel::update_status():retro_panel::update_idle;
-    const decltype(last_state) state={pw,ph,selected,bypass,failed,settings.mode,settings.lines,settings.pixelation,
+    const auto textures=page==retro_panel::Section::Display?texture_view():TextureView{};
+    const decltype(last_state) state={int(textures.state),textures.percent,int(textures.received_kib/104858),int(textures.total_kib/104858),display_settings.hd_textures,pw,ph,selected,bypass,failed,settings.mode,settings.lines,settings.pixelation,
                                     settings.scanlines,settings.mask,settings.glow,settings.dither,settings.edge_softness,settings.ps1_raster,retro_panel::active_profile,retro_panel::dirty,settings.phosphors,display_settings.fps,display_settings.atlas,display_settings.wide,display_settings.field_sides,retro_panel::custom_exists,retro_panel::custom_base,settings.tv_screen,settings.phosphor_strength,settings.phosphor_sharpness,display_settings.fps_counter,update,
                                     settings.motion_blur,w,h,settings.auto_lines,int(page),settings.tv_enabled,display_settings.menu_scale,retro_panel::confirm_close,int(retro_panel::close_choice),retro_panel::choosing_section,int(retro_panel::pending_section),
                                     int(display_settings.menu_shortcut),int(display_settings.previous_filter_shortcut),int(display_settings.next_filter_shortcut),retro_panel::recording_shortcut,retro_panel::shortcut_target,int(retro_panel::shortcut_candidate),retro_panel::shortcut_progress,retro_panel::shortcut_too_many,retro_panel::shortcut_conflict,retro_panel::update_choice_open,retro_panel::close_update_now,retro_panel::update_close_failed,display_settings.fps_setting};

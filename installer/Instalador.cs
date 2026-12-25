@@ -13,7 +13,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("FF8 Reborn Installer")]
 [assembly: AssemblyProduct("FF8 Reborn")]
-[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
 
 internal static class Juego {
     internal const string Nombre = "FINAL FANTASY VIII Remastered";
@@ -53,6 +53,7 @@ internal static class Juego {
     const string RebornEnglish = "42ED54AD00B57263C9108B2B42EC7E7E36CB67C470903A8AB487C068E76A035F";
     static bool EsAnterior(string firma) {
         switch(firma) {
+            case "B62E2B37A3740F7865B13603C916377A17E811322B963AD41A1F4BD850FF7486": // v1.5.0
             case "3680E159536756C03829A8263982568147E23EC54A0E12617FA23C87C3BDF632": // v1.4.35
             case "F63D7B4126368F6CD0AB3DC5B0F72236887695AAF4CDFF711BA629B10DE381E4": // v1.4.34
             case "D7483A36764E1DC0CF0668DD27461A5DCC98426B5BAD12BD9E1B2A18118CC81B": // v1.4.33
@@ -187,6 +188,21 @@ internal static class Juego {
           catch(IOException) {return mensaje+" Could not remove all cached update files.";}
         return mensaje;
     }
+    // The optional pack of sharper textures the mod downloads from its menu, whole or unfinished.
+    static string QuitarTexturas(string ruta,string mensaje) {
+        try {
+            var nombres=new List<string>{"FF8_texhd.download","FF8_texhd.txt"};
+            foreach(string pieza in new[]{"FF8_texhd.idx","FF8_texhd.dat","FF8_texhd_parts.idx","FF8_texhd_parts.dat"}) {
+                nombres.Add(pieza);nombres.Add(pieza+".part");
+            }
+            foreach(string nombre in nombres) {
+                string archivo=Path.Combine(ruta,nombre);
+                if(File.Exists(archivo) && (File.GetAttributes(archivo)&FileAttributes.ReparsePoint)==0) File.Delete(archivo);
+            }
+        } catch(UnauthorizedAccessException) {return mensaje+" Could not remove the HD texture files.";}
+          catch(IOException) {return mensaje+" Could not remove the HD texture files.";}
+        return mensaje;
+    }
     [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
     static extern uint GetFinalPathNameByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle archivo,
         System.Text.StringBuilder ruta,uint capacidad,uint flags);
@@ -248,7 +264,7 @@ internal static class Juego {
         if(!instalar && activo==Original) {
             if(File.Exists(marca)) File.Delete(marca);
             if(File.Exists(copia)) File.Delete(copia);
-            return LimpiarActualizaciones(ruta,"The game already has its original DLL.");
+            return QuitarTexturas(ruta,LimpiarActualizaciones(ruta,"The game already has its original DLL."));
         }
         var etapa=Path.Combine(ruta,"FF8-Horizonte-"+Guid.NewGuid().ToString("N")+".tmp");
         var anterior=etapa+".bak";
@@ -275,7 +291,7 @@ internal static class Juego {
             Exigir(Firma(audio)==Original,"The restored DLL could not be verified.");
             File.Delete(marca);
             File.Delete(copia);
-            return LimpiarActualizaciones(ruta,"Mod uninstalled. The original DLL has been restored.");
+            return QuitarTexturas(ruta,LimpiarActualizaciones(ruta,"Mod uninstalled. The original DLL has been restored."));
         } finally { if(File.Exists(etapa)) File.Delete(etapa); if(File.Exists(anterior)&&Firma(audio)==Mod) File.Delete(anterior); }
     }
 }
