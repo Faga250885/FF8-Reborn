@@ -286,6 +286,19 @@ static double wait_frame(double rate){
     limiter_exit=time;paced_at=time;
     return time;
 }
+// The game's own speed-up (three times as fast, on the left stick's button) lives in the limiter this
+// module replaces: there the tick's length is divided by 3 and a tick that comes late is not drawn.
+// While it is on, fields and the world map are lent back to that limiter (lend(), asked where each
+// frame ends): three times the game's own ticks, where 60 would need six times as many. A battle
+// stays here: each of its ticks, a third as long, is shown in one frame (engine_battle.h).
+static constexpr uint32_t booster_object_rva=0x178b684;
+static bool boosted(){
+    if(!test)return false;
+    auto slot=(BYTE**)((BYTE*)engine+booster_object_rva);
+    if(!readable(slot,4)||!*slot||!readable(*slot+0x4b4,2)||!readable(*slot+0x12f4,4))return false;
+    const BYTE* object=*slot;
+    return object[0x4b5]&&!object[0x4b4]&&!((*(const uint32_t*)(object+0x12f4)>>3)&1);
+}
 static void pace(void* cpu,double rate=60.){
     const double time=wait_frame(rate);
     // Milliseconds since the previous tick, as the original limiter reports.
@@ -368,16 +381,53 @@ template<size_t N> static void scale(Scaled (&list)[N],int divisor,int skip=0){
 static Scaled world_values[]={
     {0x203ee80,4,0,4096},{0x203ee84,4,0,4096},{0x203ee88,4,0,1024},
     {0x203fe52,2,4096,1024},{0x203ed02,2,4096,1024},
-    // 203ED00 (the camera's tilt) is left alone: it follows the ground in
-    // small steps and the engine has already built the view from the whole
-    // step; half of one showed a frame of smeared ground.
+    // 203ED00 (the camera's tilt) is not scaled here: the engine has already built the view from
+    // the whole step, and half of one showed a frame of smeared ground. tilt_rate halves its steps.
     {0x203fe3a,2,0,512},{0x203fe3c,4,0,2048},
 };
 static ModelClock world_clocks[32];
 static unsigned world_ticks=0;
 static int world_stage_now(){return world_stage;}
 static void (__cdecl *world_update_original)(void*);
+// The camera of the world map leans down while the walker is on some kinds of ground and comes back
+// up afterwards: 6 units a tick down, 4 a tick up, the way up held back for 60 ticks. Those are counts
+// of ticks, so at 60 ticks a second the camera went down and up twice as fast as in the game (the
+// view is built from the tilt inside the update, so halving it afterwards smeared a frame). While
+// the world map runs at 60 the steps in the engine's own code are halved and the wait doubled.
+// The same for the change of view on a button or on boarding (tilt 16 a tick, distance 8, height 128
+// and the pull-back 512 a tick, each up to a mark it then lands on, never nearer than a step) and
+// for the tilt that follows the airship (32 a tick).
+struct TiltSite {uint32_t rva;BYTE expect[4];int at;BYTE slow;};
+static const TiltSite tilt_sites[]={
+    {0x924f9c,{0x66,0x83,0xc0,0x04},3,2},{0x924fce,{0x66,0x83,0xe8,0x06},3,3},{0x9250e6,{0x66,0x83,0xe8,0x06},3,3},
+    {0x925050,{0x6a,0x3c,0x68,0xe0},1,0x78},{0x9250c8,{0x6a,0x3c,0x68,0xe0},1,0x78},
+    {0x928d30,{0x66,0x83,0xe8,0x10},3,0x08},{0x928d64,{0x66,0x83,0xc0,0x10},3,0x08},
+    {0x928322,{0x83,0x46,0x08,0xf8},3,0xfc},{0x92834f,{0x83,0x46,0x08,0x08},3,0x04},
+    {0x9283aa,{0xc7,0x46,0x0c,0x80},3,0x40},
+    {0x928e4f,{0xbf,0x00,0x02,0x00},2,0x01},{0x928e60,{0x30,0x00,0xfe,0xff},2,0xff},
+    {0x9265e4,{0x66,0x83,0xc0,0x20},3,0x10},{0x926675,{0x66,0x83,0xe8,0x20},3,0x10},
+};
+static constexpr uint32_t tilt_wait=0x204dae0;   // what is left of the wait, in the units pushed above
+static int tilt_state=-1;   // -1 not looked at, 0 the game's own steps, 1 halved, -2 not the code expected
+static void tilt_rate(bool halved){
+    if(tilt_state==-2||tilt_state==(halved?1:0))return;
+    auto base_address=(BYTE*)engine;
+    if(tilt_state==-1){
+        for(const auto& site:tilt_sites)if(!readable(base_address+site.rva,4)||memcmp(base_address+site.rva,site.expect,4)){tilt_state=-2;log("world camera: tilt steps not found, left as they are\n");return;}
+        tilt_state=0;if(!halved)return;
+    }
+    for(const auto& site:tilt_sites){
+        BYTE* at=base_address+site.rva+site.at;DWORD protect,ignored;
+        if(!VirtualProtect(at,1,PAGE_EXECUTE_READWRITE,&protect))continue;
+        *at=halved?site.slow:site.expect[site.at];FlushInstructionCache(GetCurrentProcess(),at,1);VirtualProtect(at,1,protect,&ignored);
+    }
+    // A wait already running was counted in the other rate's ticks.
+    if(auto left=(int32_t*)native_pose::writable_guest(tilt_wait,4))if(*left>0)*left=halved?*left*2:*left/2;
+    tilt_state=halved?1:0;
+    log(halved?"world camera: tilt at the game's own speed while the engine runs at 60\n":"world camera: tilt steps as the game has them\n");
+}
 static void __cdecl world_update(void* cpu){
+    tilt_rate(world_stage>=2);
     if(world_stage<2){world_update_original(cpu);return;}
     remember(world_values);remember_models(world_models,world_clocks);
     world_update_original(cpu);
@@ -417,11 +467,11 @@ static void __cdecl battle_limiter(void* cpu){
         // nothing still lasts as long.
         if(!battle::drew){
             // Nothing was drawn (a battle loading): the picture already shown fills the other frames.
-            for(int k=0;k<3;++k){wait_frame(60.);repeat_idle_frame();}
-            wait_frame(60.);
+            if(boosted())wait_frame(45.);
+            else{for(int k=0;k<3;++k){wait_frame(60.);repeat_idle_frame();}wait_frame(60.);}
         }
         battle::drew=false;
-        if(double* elapsed=(double*)native_pose::writable_guest(frame_ms,8))*elapsed=1000./15;
+        if(double* elapsed=(double*)native_pose::writable_guest(frame_ms,8))*elapsed=boosted()?1000./45:1000./15;
         last_tick=now();*(uint32_t*)cpu=0;guest_return(cpu);return;
     }
     pace(cpu);
@@ -495,9 +545,18 @@ static bool install(){
 // map and in battle; Original leaves every loop to the game. A marker file
 // FF8_geometry_engine60.enabled ("stage world battle [test]") fixes the stages for testing.
 static bool fixed=false,stats=false;
+static bool chosen=false,lent=false;
+static void apply(){stage=chosen&&!lent?3:0;world_stage=chosen&&!lent?2:0;battle_stage=chosen?2:0;}
 static void select(bool on){
     if(!test||fixed)return;
-    stage=on?3:0;world_stage=battle_stage=on?2:0;
+    chosen=on;apply();
+}
+// The game's speed-up went on or off; true when that changed who paces fields and the world map.
+static bool lend(bool on){
+    if(!test||fixed||lent==on)return false;
+    lent=on;apply();
+    log(on?"engine pace: the game's speed-up is on, its own limiter paces fields and the world map\n":"engine pace: the game's speed-up is off\n");
+    return chosen;
 }
 static bool running(){return test&&stage>=3&&world_stage>=2&&battle_stage>=2;}
 static void load(){

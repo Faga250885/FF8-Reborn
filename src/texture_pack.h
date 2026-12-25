@@ -2,7 +2,10 @@
 // list on the main branch, downloads the release's pieces in order, checks each against the
 // list and appends it to the file it belongs to. A small record next to the game lets a later
 // session carry on where this one stopped. The four files take their real names only when all
-// of them are complete, so the renderer never opens half a pack.
+// of them are complete, so the renderer never opens half a pack. A pack already installed is
+// renewed the same way when the list names a higher number: the pieces whose checksum the
+// installed files already hold are copied from them, the others downloaded, and the old pack
+// stays in use until the new one is whole.
 namespace texture_pack {
 using State=retro_panel::TextureState;
 static std::atomic<State> state{retro_panel::texture_absent};
@@ -13,6 +16,9 @@ static SRWLOCK detail_lock=SRWLOCK_INIT;
 static wchar_t message[128]{};
 static std::wstring folder;
 static bool resume=false,presented=false;
+// The number of the installed pack (0: none) and whether the list names a higher one.
+static unsigned have=0;
+static std::atomic<bool> outdated{false};
 struct Paused {};
 
 static void say(State value,const std::wstring& text=L""){
@@ -46,6 +52,27 @@ static uint64_t length(const std::wstring& path){
 static bool installed(){
     for(unsigned i=0;i<texture_feed::file_count;++i)if(!length(file(i,false)))return false;
     return true;
+}
+static unsigned receipt(){
+    update_slots::Handle note(update_slots::open_read(folder+L"FF8_texhd.txt"));
+    char text[65];DWORD count=0;unsigned number=0;
+    if(!note.valid()||!ReadFile(note.value,text,sizeof(text)-1,&count,nullptr))return 0;
+    std::string_view rest(text,count),item;
+    return texture_feed::line(rest,item)&&item=="FF8-Reborn-textures-1"&&texture_feed::line(rest,item)&&texture_feed::number(item,number)?number:0;
+}
+// What the row shows when nothing is being fetched.
+static State idle(){
+    return !installed()?retro_panel::texture_absent:outdated.load()?retro_panel::texture_update:retro_panel::texture_installed;
+}
+// A piece of the new pack as the installed files hold it, if they do.
+static bool reuse(const texture_feed::Pack& pack,unsigned piece,std::vector<unsigned char>& bytes){
+    const auto where=pack.place(piece);
+    update_slots::Handle old(update_slots::open_read(file(where.file,false)));
+    LARGE_INTEGER at;at.QuadPart=LONGLONG(where.offset);
+    bytes.resize(size_t(where.size));DWORD count=0;
+    return old.valid()&&SetFilePointerEx(old.value,at,nullptr,FILE_BEGIN)&&
+        ReadFile(old.value,bytes.data(),DWORD(bytes.size()),&count,nullptr)&&count==bytes.size()&&
+        update_slots::sha256(bytes.data(),bytes.size())==pack.hashes[piece];
 }
 static bool read_record(texture_feed::Progress& out){
     update_slots::Handle record(update_slots::open_read(record_path()));
@@ -126,6 +153,10 @@ static void finish(const texture_feed::Pack& pack){
         DeleteFileW(record_path().c_str());
         throw std::runtime_error("Couldn't download the HD textures. Try again.");
     }
+    // The renderer lets go of the pack it has open, on its own thread, before the files change.
+    const bool renewed=hd_pack_installed.exchange(false);
+    if(renewed){hd_refresh.store(true);for(int wait=0;wait<50&&hd_refresh.load();++wait)Sleep(100);}
+    struct Back {bool on;~Back(){if(on){hd_pack_installed.store(true);hd_refresh.store(true);}}} back{renewed};
     for(unsigned i=0;i<texture_feed::file_count;++i){
         bool moved=false;
         for(int tries=0;tries<10&&!moved;++tries){
@@ -137,6 +168,7 @@ static void finish(const texture_feed::Pack& pack){
     DeleteFileW(record_path().c_str());
     const std::string receipt="FF8-Reborn-textures-1\n"+std::to_string(pack.number)+"\n";
     try{update_slots::write_atomic(folder+L"FF8_texhd.txt",receipt.data(),DWORD(receipt.size()),true);}catch(const std::exception&){}
+    have=pack.number;outdated.store(false);back.on=false;
     hd_pack_installed.store(true);
     hd_refresh.store(true);
 }
@@ -155,8 +187,17 @@ static void attempt(){
             if(status()==retro_panel::texture_absent){
                 total_kib.store(unsigned(pack.total/1024),std::memory_order_relaxed);
                 revision.fetch_add(1,std::memory_order_release);
+            }else if(status()==retro_panel::texture_installed&&pack.number>have){
+                outdated.store(true);say(retro_panel::texture_update);
             }
             return;
+        }
+        // With a pack installed only a newer one is fetched; what an older session left of this one is dropped.
+        const bool renew=installed();
+        if(renew&&pack.number<=have){
+            for(unsigned i=0;i<texture_feed::file_count;++i)DeleteFileW(file(i,true).c_str());
+            DeleteFileW(record_path().c_str());
+            outdated.store(false);say(retro_panel::texture_installed);return;
         }
         const std::string identity=update_slots::sha256(list.data(),list.size());
         recorded=read_record(record)&&texture_feed::belongs(record,pack,identity);
@@ -180,7 +221,8 @@ static void attempt(){
         for(unsigned piece=record.done;piece<record.pieces;++piece){
             const auto where=pack.place(piece);
             std::vector<unsigned char> bytes;
-            for(unsigned tries=0;;++tries){
+            if(stop.load(std::memory_order_relaxed))throw Paused{};
+            if(!renew||!reuse(pack,piece,bytes))for(unsigned tries=0;;++tries){
                 try{
                     bytes=get(from.pieces,release+wide(pack.asset(piece)),size_t(where.size),true,record.received);
                     if(bytes.size()==where.size&&update_slots::sha256(bytes.data(),bytes.size())==pack.hashes[piece])break;
@@ -210,7 +252,7 @@ static void attempt(){
             record.paused=true;
             try{write_record(record);}catch(const std::exception&){}
         }
-        if(asked)say(recorded?retro_panel::texture_paused:retro_panel::texture_absent);
+        if(asked)say(recorded?retro_panel::texture_paused:idle());
     }catch(const std::exception& error){
         if(!asked)asked=wanted.exchange(false);
         log("HD textures: ");log(error.what());log("\n");
@@ -240,7 +282,8 @@ static void launch(){
 static void action(){
     const State now=status();
     if(now==retro_panel::texture_downloading){stop.store(true);return;}
-    if(now!=retro_panel::texture_absent&&now!=retro_panel::texture_paused&&now!=retro_panel::texture_error)return;
+    if(now!=retro_panel::texture_absent&&now!=retro_panel::texture_paused&&now!=retro_panel::texture_error&&
+       now!=retro_panel::texture_update)return;
     stop.store(false);
     wanted.store(true);
     say(retro_panel::texture_checking);
@@ -253,20 +296,27 @@ static void on_first_present(){
     presented=true;
     const State now=status();
     if(now==retro_panel::texture_paused&&resume)action();
-    else if(now==retro_panel::texture_absent)launch();
+    else if(now==retro_panel::texture_absent||now==retro_panel::texture_installed)launch();
 }
-static void setup(HMODULE self){
-    try{folder=update_slots::Paths(self).directory;}catch(const std::exception&){return;}
+// What the game folder holds when the game starts.
+static void setup_state(){
     texture_feed::Progress record;
     if(installed()){
+        // A pack with no readable note of its number is the first one.
+        have=receipt();if(!have)have=1;
         hd_pack_installed.store(true);
         state.store(retro_panel::texture_installed);
-    }else if(read_record(record)){
+    }
+    if(read_record(record)){
         received_kib.store(unsigned(record.received/1024));
         total_kib.store(unsigned(record.total/1024));
         resume=!record.paused;
         state.store(retro_panel::texture_paused);
     }
+}
+static void setup(HMODULE self){
+    try{folder=update_slots::Paths(self).directory;}catch(const std::exception&){return;}
+    setup_state();
     retro_panel::texture_status=status;
     retro_panel::texture_action=action;
     retro_panel::texture_detail=detail;
