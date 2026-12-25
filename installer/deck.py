@@ -16,6 +16,7 @@ import zipfile
 ENGINE = "b0097e4edd96fa2c32745b04328939eb8d182c2e89121d51405bc486b13f9108"
 AUDIO = "20179b6187e278f07b7373465d49d167a7e298f4bca40c1b28d70d8d984191d9"
 RELEASES = {
+    "7c9317ae40ec461d20dd3f9edd092f39e4beab5a0c2a0b111502c64d7d610867",
     "06d06d1bb91525674e4449950c1bf124fd3afd3b71a24a1b628bf5c9d0bfb91b",
     "bf00de550e7c7f8dd128cc0dbfc43adaab5200ac19006e41221aea73bbe9e63e",
     "932b21b24cab16498a534de490add09b2c3df4b9309abae6b8e2e7b0b1935678",
@@ -149,6 +150,17 @@ def clear_renderer_updates(game):
     receipt.unlink()
 
 
+def clear_textures(game):
+    """Remove the optional pack of sharper textures the mod downloads from its menu."""
+    names = ["FF8_texhd.download", "FF8_texhd.txt"]
+    for piece in ("FF8_texhd.idx", "FF8_texhd.dat", "FF8_texhd_parts.idx", "FF8_texhd_parts.dat"):
+        names += [piece, piece + ".part"]
+    for name in names:
+        path = game / name
+        if path.is_file() and not path.is_symlink():
+            path.unlink()
+
+
 def apply(game, payload, version, uninstall):
     audio = game / "libvgmstream.dll"
     backup = game / "libvgmstream_orig.dll"
@@ -175,6 +187,7 @@ def apply(game, payload, version, uninstall):
             raise ValueError("Could not verify the original audio DLL.")
         marker.unlink(missing_ok=True)
         backup.unlink(missing_ok=True)
+        clear_textures(game)
     else:
         if not backup.exists():
             write_atomic(backup, audio.read_bytes())
