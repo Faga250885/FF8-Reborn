@@ -9,7 +9,7 @@ using namespace retro_panel;
 int main(){
     wchar_t folder[MAX_PATH],path[MAX_PATH];
     assert(GetTempPathW(MAX_PATH,folder)&&GetTempFileNameW(folder,L"f8m",0,path));
-    const int fps=deck_renderer?30:60;
+    const int fps=60;
     assert(number(path,L"Display",L"FPS",fps));
     auto& s=display_settings.retro;
     auto read=[&](){display_settings.load(path);};

@@ -1,14 +1,14 @@
 # FF8 Reborn
 
-**[Download for Windows](https://github.com/Faga250885/FF8-Reborn/releases/latest/download/FF8-Reborn-Setup.exe)** · **[Download for Steam Deck](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.0-deck.32/FF8-Reborn-Deck-Setup)** · [Leer en español](README.es.md) · [Screenshot gallery](docs/GALLERY.md)
+**[Download for Windows](https://github.com/Faga250885/FF8-Reborn/releases/latest/download/FF8-Reborn-Setup.exe)** · **[Download for Steam Deck](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.5.0-deck.1/FF8-Reborn-Deck-Setup)** · [Leer en español](README.es.md) · [Screenshot gallery](docs/GALLERY.md)
 
-> [!WARNING]
-> **120 FPS and Widescreen are experimental.** Frame delivery depends on the scene and the available rendering time. The original 4:3 framing and frame rate are available in the **Display** settings.
+> [!IMPORTANT]
+> **Version 1.5: the game engine runs at 60 FPS.** FF8 Reborn no longer generates in-between frames. It now makes FINAL FANTASY VIII's own engine advance and draw 60 times per second in towns, on the world map and in battle. For stability, this version offers **Original** or **60 FPS**; a 120 FPS version will follow. [How it works and why it is better](#the-engine-at-60-fps)
 
 > [!NOTE]
-> **Steam Deck is still in development.** On a physical Deck, playtesting has confirmed stable **30 FPS** in battles, towns and on the world map with the 30 FPS setting. Use **Display → Check for updates** and restart the game to get the [Deck update](https://github.com/Faga250885/FF8-Reborn/releases/tag/v1.4.0-deck.32). Then select **Display → Frame rate → 60 FPS**. In Deling City, the mod now prepares character motion while the GPU checks the original image. Towns and the world map also use the next display slot to time movement during short waits. Sustained 60 FPS across all scenes still needs confirmation on Deck hardware.
+> **Steam Deck.** Version 1.5.0-deck.1 carries the same 60 FPS engine. It was built and tested with the Deck renderer on a Windows PC and has not yet been measured on a physical Deck. If the console cannot hold 60 FPS in a kind of scene, the mod returns to the game's own frame rate there. Use **Display → Check for updates** and restart the game to get the [Deck update](https://github.com/Faga250885/FF8-Reborn/releases/tag/v1.5.0-deck.1).
 
-FF8 Reborn is a free visual mod for **FINAL FANTASY VIII Remastered** on Steam. Choose the original frame rate or target 30 or 60 FPS on Steam Deck and 30, 60, 90 or 120 FPS on Windows. Widen the view in battle and on the world map, and tune the way character models blend into prerendered backgrounds. Change the settings while playing.
+FF8 Reborn is a free visual mod for **FINAL FANTASY VIII Remastered** on Steam. It runs the game engine itself at 60 FPS on Windows and Steam Deck, with no generated frames, or leaves the original frame rate. Widen the view in battle and on the world map, and tune the way character models blend into prerendered backgrounds. Change the settings while playing.
 
 **All six Steam game languages are supported.** The Reborn menu and its on-screen notices automatically follow the Steam launcher's language selection. [English, Español, Français, Deutsch, Italiano and 日本語](docs/GALLERY.md#menu-languages)
 
@@ -44,7 +44,54 @@ Open the menu with **F8** or **Select + Start** and adjust settings while you pl
 
 These previews use the current mod renderer over a captured game scene. See the [installer](#install-and-play) and the [update notification and in-game update screens](docs/GALLERY.md#settings-menu) for more images.
 
-## Recent changes
+## The engine at 60 FPS
+
+**What the mod did up to version 1.4.** The game advanced at its own pace: 30 ticks per second in towns and on the world map, 15 in battle. The mod recorded each frame's draw calls and drew them again between two game frames with the vertices at in-between positions. That is frame generation by geometry interpolation: the game did not produce the in-between images. It required matching the vertices of one frame to those of the next, comparing the result with the game's own picture, and showing the original frame whenever something did not line up. It also had to wait for the next frame before it could interpolate, which added one tick of delay.
+
+**What it does from version 1.5.** The Remastered engine is the 2013 PC executable translated to native functions inside `FFVIII_EFIGS.dll`. The mod hooks that engine's loops and makes them advance 60 times per second. In towns, on the world map and in battle, the 3D scenery and models of every frame are drawn by the game. The two exceptions, spell effects and Triple Triad, are explained below.
+
+| Scene | Up to 1.4 | From 1.5 |
+| --- | --- | --- |
+| Towns | 30 ticks per second plus frames interpolated by the mod. | The game loop runs at 60 ticks per second on a high-resolution timer (the original limiter waits in whole milliseconds and cannot hold 16.7 ms). Scene scripts keep their 30-per-second cadence. On each tick, movement and animation advance by half as much, and the engine builds the pose by blending the two neighbouring keyframes. |
+| World map | 30 ticks per second plus frames interpolated by the mod. | The loop runs at 60. Position, heading and camera advance by half on each tick and the remainder carries over. Roaming objects, animated textures and the step counter that drives encounters run on every other tick, so game speed and encounter rate are unchanged. |
+| Battles | 15 ticks per second plus frames interpolated by the mod. | Logic stays at 15 ticks per second, so turn gauges, damage, input windows and animation length are the original ones. Between two ticks the engine draws the stage and every model (party, enemies, GFs and extra models) three more times, with the camera, each actor's matrix and its bones at in-between values. Camera cuts are detected and never blended. |
+| Battle entry | Swirl and sweep at 30. | The swirl and the sweep advance at 60 in half steps, and the loading screen is presented at 60 instead of 15. |
+| Triple Triad | 15 ticks per second plus frames interpolated by the mod. | The minigame keeps its 15 ticks per second. Its cards and cursor are flat, so the mod presents them at 60 by placing them at in-between positions, as it does with spell effects. |
+| Game menus | Between 50 and 60 FPS, evened out to 60 by the mod. | The game draws them at its own pace: between 55 and 60 FPS once a menu is open, and somewhat lower during the second in which it opens or closes. |
+| Movies | Original timing. | Original timing. |
+
+**One exception: spell effects.** Flames, sparks and other battle effects are 2D polygons the engine creates once per logic tick, 15 times per second. So that they do not stand out next to models moving at 60, the mod finds them in the engine's draw list, pairs each piece with the one from the previous tick and places it at in-between positions. Pieces that share an edge form one surface, such as a wave, a sheet of ice or a fan of light, and every corner of it has to go to a single place or the surface would open along the seam. A piece with no pair, or whose pair disagrees with its neighbours, is carried by those neighbours; a surface with too little agreement keeps the engine's own step, whole. Together with Triple Triad, this is the only part of the picture whose position the mod computes. The battle HUD and menus are drawn as they are on every frame, in widescreen and in 4:3.
+
+**Why this is better than frame generation.**
+
+- Every 3D frame is drawn by the engine from its own state. The typical failures of matching two frames are gone: stretched triangles, a flickering HUD, and frames held back when validation failed.
+- In towns and on the world map every frame is a real step of the game, so nothing waits for the next frame and the tick of delay that interpolation added is gone. In battle the in-between poses are still computed between the previous logic tick and the current one.
+- It does not cost more. On a Ryzen 5 7600X with an RTX 5070 at 1280 × 720, the same 87-second route used about the same CPU, GPU and power as version 1.4.35 at 60 FPS (roughly 30 W in both). Drawing a battle again between two ticks takes 0.5 to 2.7 ms, and placing the spell effects takes 0.2 ms on average.
+- The cadence holds. Those tests measured 60 frames per second in towns and on the world map, and between 55 and 60 in each second of battle, including while a battle loads. The exception is the heaviest moment of two summons, described under Known limits.
+
+**Why 60 and not yet 120.** 60 is exactly twice the pace of towns and the world map and four times the pace of battles, and it is the rate we have been able to verify across the game. The 120 FPS option of earlier versions depended on frame generation and is retired with it. A 120 FPS version built on this same method is in preparation.
+
+**If the system cannot hold 60.** With the engine at 60, a frame that takes longer than 16.7 ms would slow the game down. In battle, a moment that does not fit, such as an effect of more than a thousand pieces that the engine draws anew for every frame, is shown in half as many frames while it lasts: 30 per second, each one drawn by the engine, with the battle at its normal speed. It returns to 60 a quarter of a second after the frames fit again. Beyond that, the mod watches the interval between frames. If most frames arrive late, for example on a 50 Hz display or with a 40 FPS cap on Steam Deck, it returns to the game's own frame rate in that kind of scene and notes it in `FF8_geometry.log`. You can select 60 FPS again in F8.
+
+**Japanese edition.** The 60 FPS engine is available for `FFVIII_EFIGS.dll` (English, Spanish, French, German and Italian). With the Japanese engine, the 60 FPS option still uses the interpolation of the previous version.
+
+**Known limits.** On the test PC, the storm of Quezacotl (2 to 4 seconds) and the arrival of Doomtrain (about 6 seconds) draw more than a thousand pieces per frame and are shown at 30 frames per second, then return to 60. Some summon and spell effects were made for the 4:3 picture. In widescreen, Siren's wave and light shafts or Shiva's field of ice end where the 4:3 picture ended, as in earlier versions. Triple Triad keeps its 4:3 board between side bars.
+
+## What is new in version 1.5
+
+- **The 60 FPS engine replaces frame generation (Windows 1.5.0 and Steam Deck 1.5.0-deck.1).** **Display → Frame rate** offers **Original** or **60 FPS**. At 60 FPS the game engine itself runs at that rate. [Technical explanation](#the-engine-at-60-fps)
+- **Saved settings.** A saved 30, 90, 120 or Auto becomes 60 FPS. A saved **Original** is kept.
+- **Battle models at 60.** The party, enemies, GFs and extra models such as Angelo are drawn on every frame with in-between poses computed by the engine.
+- **Smoother spell effects.** The pieces of each effect are placed at in-between positions between two logic ticks.
+- **Battle entry.** The counter no longer drops to 15 FPS while a battle loads. The flash of world-map encounters fills the width in widescreen.
+- **Pace protection.** A moment of battle too heavy for 60 FPS is shown at 30 while it lasts and returns to 60 by itself. If the system or the display cannot hold 60 FPS at all, the mod returns to the game's own frame rate in that kind of scene instead of slowing the game down.
+- **One renderer on Windows and Steam Deck.** Windows now uses the direct renderer the Deck already used.
+- **Installers.** The Windows and Steam Deck installers recognize every published version and update over any of them.
+
+Tested on Windows in widescreen with the limit breaks of Squall (Renzokuken), Zell (Duel), Irvine (Shot), Rinoa (Combine) and Seifer (No Mercy), the menu of Selphie's Slot, Holy, Flare, Meteor, Ultima, Apocalypse and Thundaga, and all 16 GFs; and in 4:3 with a world-map battle, Renzokuken, Shiva, the game menus and a Triple Triad match. The Deck build ran a summon, a limit break, a world-map battle and a Triple Triad match with the Deck renderer on a Windows PC. Not tested yet: a physical Steam Deck, the Japanese edition and the vehicles of the world map.
+
+<details>
+<summary>Changes in the 1.4 versions, which were based on frame interpolation</summary>
 
 - **Coast, battle camera and gauges (Windows and Steam Deck).** During a world-map turn, the renderer keeps terrain available just beyond the top and bottom of the viewport. If interpolation would expose a hole at the coast, it uses the intact game frame for the remainder of that pair. The battle renderer checks combatant ownership after reconstructing a mesh and skips interpolation across cuts where the stage disappears. The battle gauge samples inside its texture tiles to keep the end cap from bleeding into the fill.
 
@@ -73,34 +120,35 @@ In 66 recorded battle frame pairs, the edge check flagged stretched triangles in
 
 In widescreen mode, both title screens fit the available height. On the black title screen, individually painted flames extend to both sides and fade with the original emblem. The white title background fills the width, and both logos keep their proportions. The memory-card selector and save list use the same proportional layout as the in-game menus.
 
+</details>
+
 ## Gameplay features
 
-[![Widescreen, the 120 FPS target, the world map and blurred sidebars](docs/images/features.gif)](docs/GALLERY.md#features)
+[![Widescreen, the world map and blurred sidebars](docs/images/features.gif)](docs/GALLERY.md#features)
 
 [See the full-size screenshots and frame-rate measurement](docs/GALLERY.md#features).
+
+The animation was recorded with version 1.4, which still offered a 120 FPS target.
 
 ## Steam Deck (SteamOS, experimental)
 
 | Frame rate | Towns and world map | Battles |
 | --- | --- | --- |
-| **Original** (default) | The game draws at its native pace, usually around 30 FPS. | The game draws combat at its native pace, usually around 15 FPS. |
-| **30 FPS** | Uses the game's own frames at the same pace as Original, including the widescreen view. | Interpolates motion between compatible 15 FPS battle poses, targeting a new image every 33.3 ms. Combat inputs and animation timing follow the game clock. |
-| **60 FPS (experimental)** | Interpolates compatible movement between native updates. | Targets one presentation every 16.7 ms during compatible animations. |
+| **Original** | The game draws at its native pace, usually around 30 FPS. | The game draws combat at its native pace, usually around 15 FPS. |
+| **60 FPS** (default on a new install) | The game engine runs at 60 ticks per second. | Logic stays at 15 ticks per second and the engine draws 60 frames per second with in-between poses. |
 
-At 60 FPS the Deck uses the shared presentation path for menus, Triple Triad and battle transitions. The encounter sweep blends consecutive images at the selected rate and preserves the proportions of the outgoing scene. Static menus can repeat an image. Movies keep their native timing. Scene changes and battle frames that cannot be matched safely can hold the original image. In a recorded field with six characters, the mod skipped 414 of 447 geometry copies in one frame and preserved the complete image.
-
-In a 42-second battle replay at 1280 × 800 on Windows, version 1.4.0-deck.4 submitted 30.00 frames/s. With simulated game work raised to 53 ms per battle update, it submitted 29.51 frames/s and the 99th-percentile interval reached 52.39 ms.
+The Deck uses the same 60 FPS engine as Windows. [How it works](#the-engine-at-60-fps). Movies keep their native timing. Version 1.5.0-deck.1 was tested with the Deck renderer on Windows and has not yet been measured on a physical Deck. If the console cannot hold 60 FPS, for example with the console's limit set to 40 FPS, the mod returns to the game's own frame rate in that kind of scene.
 
 ### Install or update on Steam Deck
 
-If you have version **1.4.0-deck.1** or later, press **View + Menu → Check for updates → Download update**. When **Update ready** appears, close FFVIII and its launcher, then reopen the game. An existing **Original** selection is preserved. For a first install, follow the steps below.
+If you have version **1.4.0-deck.1** or later, press **View + Menu → Check for updates → Download update**. When **Update ready** appears, close FFVIII and its launcher, then reopen the game. An existing **Original** selection is preserved; a saved 30 or 60 FPS becomes the engine's 60 FPS. For a first install, follow the steps below.
 
 1. Install **FINAL FANTASY VIII Remastered** from Steam. Close the game and its launcher.
-2. Switch to Desktop Mode and download [FF8-Reborn-Deck-Setup](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.0-deck.32/FF8-Reborn-Deck-Setup).
+2. Switch to Desktop Mode and download [FF8-Reborn-Deck-Setup](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.5.0-deck.1/FF8-Reborn-Deck-Setup).
 3. In Dolphin, right-click the downloaded file. Under **Properties → Permissions**, check **Is executable** and click **OK**.
 4. Double-click the file and choose **Install**. When it finishes, return to Gaming Mode and launch FFVIII from Steam. Press **View + Menu** together to open the mod settings.
 
-The installer finds registered Steam libraries, including microSD cards. If it asks you to locate a library, choose the folder containing `steamapps`. To remove the mod, close the game, reopen the installer and select **Uninstall**. The graphical installer uses Python 3.8+ and Zenity. A [command-line installer](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.0-deck.32/FF8-Reborn-Deck.pyz) is also available.
+The installer finds registered Steam libraries, including microSD cards. If it asks you to locate a library, choose the folder containing `steamapps`. To remove the mod, close the game, reopen the installer and select **Uninstall**. The graphical installer uses Python 3.8+ and Zenity. A [command-line installer](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.5.0-deck.1/FF8-Reborn-Deck.pyz) is also available.
 
 If a release has just appeared and the menu says **Up to date**, compare **Display → Installed version** with the Deck release linked above. GitHub can take a few minutes to show the new release to the game. Select **Check for updates** again. When the row changes to **Download update**, press **A** again to download it. You can also close FFVIII and choose **Update or repair** in the Desktop Mode installer to update while keeping your settings.
 
@@ -112,14 +160,12 @@ Setup recognizes the GOG edition. When both stores are detected, you can select 
 
 ## Windows requirements
 
-FF8 Reborn has no measured minimum GPU for 60 or 120 FPS. The 120 FPS target gives the CPU and GPU about 8.3 ms per output frame. Resolution and scene complexity matter. A 10-second world-map run on a Ryzen 5 7600X and RTX 5070 at 2560 × 1440 averaged 118.2 displayed FPS. [Frame-rate measurement](docs/GALLERY.md#frame-rate)
-
-Windows 1.4.21 reduces framebuffer copies and reads both scene-validation samples together. In an RTX 5070 replay test, the median time to draw four intermediate frames in the same battle fell from **10.34 to 9.35 ms at 1080p** and from **9.71 to 8.77 ms at 4K**. These are renderer timings for a recorded scene. The field, world-map and battle comparisons at 1080p, 1440p and 4K produced identical color, depth and stencil data.
+FF8 Reborn has no measured minimum CPU or GPU for 60 FPS yet. With the engine at 60, the system has 16.7 ms per frame. On a Ryzen 5 7600X with an RTX 5070 at 1280 × 720, the work added per battle frame was 0.5 to 2.7 ms to draw the scene again and 0.2 ms on average for spell effects. If your system cannot hold 60 FPS, the mod returns to the game's own frame rate in that kind of scene.
 
 - A Windows PC and the Steam account that owns [FINAL FANTASY VIII Remastered (app 1026680)](https://store.steampowered.com/app/1026680/FINAL_FANTASY_VIII__REMASTERED/).
 - The supported Windows Steam build with `FFVIII_EFIGS.dll`. The installer checks the engine and original audio DLL before making changes. The 2013 PC release and the original PlayStation game use different engines.
 - Launch through Steam. At startup, the mod checks the active Steam app, license and account ownership. A borrowed copy or free-weekend session does not activate the mod. The download contains the mod only.
-- For 120 FPS output, use a display capable of at least 120 Hz and select its high refresh rate in Windows. Actual frame delivery depends on the scene, GPU and display.
+- For 60 FPS, use a display of at least 60 Hz. Below 60 Hz the mod returns to the game's own frame rate.
 
 ## Install and play
 
@@ -133,16 +179,14 @@ Windows 1.4.21 reduces framebuffer copies and reads both scene-validation sample
 
 [See the current menu, notifications and update screens](docs/GALLERY.md#settings-menu).
 
-**Auto** is the default on a fresh Windows install. It targets **30 FPS** below 60 Hz, **60 FPS** from 60 Hz, **90 FPS** from 90 Hz and **120 FPS** from 120 Hz. A report of 59, 89 or 119 Hz counts as the corresponding nominal refresh rate. For example, a 75 Hz screen gets **Auto · 60 FPS** and a 144 Hz screen gets **Auto · 120 FPS**. If Windows cannot report the refresh rate, Auto uses 60 FPS. Auto follows the monitor the game is on. Existing manual choices stay saved, and you can select 120 FPS manually from the live menu.
-
-Windows 1.4.1 uses a Steam Deck optimization that skips redundant OpenGL state changes when redrawing gameplay. Across nine recorded field, world-map and battle scenes, all 324 compared images matched in color, depth and stencil. In one 1080p battle on a GeForce RTX 5070, the median time to redraw a frame with a vertex buffer fell from 2.95 ms to 2.73 ms. The 60 FPS battle replay held its target. Battles at 120 FPS use the previous rendering path because it delivered steadier timing in repeated tests.
+**60 FPS** is the default on a new install. If an earlier version saved 30, 90, 120 or Auto, version 1.5 turns it into 60 FPS. **Original** is kept. You can change it at any time under **Display → Frame rate**; the change applies at once, with no restart.
 
 ## What you can change
 
 | Setting | What it does |
 | --- | --- |
-| Frame rate | **Auto**, **Original**, **30**, **60**, **90** or **120 (experimental)** on Windows, and **Original**, **30** or **60 (experimental)** on Deck. The mod draws intermediate frames for supported motion. Original animation timing and battle input windows still apply. Unsupported frames can fall back to their native presentation. |
-| FPS counter | Show a pixel-font counter in the upper-left corner. Choose **Off** (default), **Small**, **Medium** or **Large**. It counts completed game-window swaps, including intermediate frames, and updates about twice per second. |
+| Frame rate | Choose **Original** or **60 FPS**. At 60 FPS the game engine runs at 60 ticks per second in towns, on the world map and in battle; no frames are generated. Animation timing and combat inputs are unchanged. Movies keep their timing. |
+| FPS counter | Shows the frame rate at the top left in pixel type. Choose **Off** (default), **Small**, **Medium** or **Large**. It counts the frames the game presents and updates about twice per second. |
 | Aspect ratio | **Widescreen (experimental)** expands the camera in battle and on the world map. **Original (4:3)** restores the original framing. |
 | Blurred sidebars | Available across all prerendered fields in widescreen. Fills the side margins with diffuse colors from the current scene, including characters near the edges. Deling City is shown as an example. |
 | Full-screen map | Choose the **Original** map or the illustrated **Reborn** atlas. The full map is centered and keeps its proportions. |

@@ -214,7 +214,6 @@ int main(){
     auto page=packet(GL_TRIANGLES);
     page.state.scissor[0]=148;page.state.scissor[1]=64;
     page.state.scissor[2]=372;page.state.scissor[3]=864;
-    view.command_right=276;
     rect(page,78,330,260,350);
     assert(view.clipped_hud_side(page.state)==0);
     assert(view.clipped_hud_side(page)==-1);

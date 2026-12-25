@@ -12,31 +12,54 @@ static void (__cdecl *original)(void*);
 static void (__cdecl *stage_original)(void*);
 static thread_local bool stage_drawing=false;
 #include "stage_clip.h"
+static void (*stage_observer)(void*,bool)=nullptr;
 static void __cdecl draw_stage(void*cpu){
     bool previous=stage_drawing;stage_drawing=true;
+    if(stage_observer)stage_observer(cpu,false);
     stage_original(cpu);stage_drawing=previous;
+    if(stage_observer)stage_observer(cpu,true);
 }
 static void (__cdecl *world_original)(void*);
 static void (__cdecl *foot_original)(void*);
+// Guest memory is reached through the engine's page table. Asking Windows
+// about a page costs a system call, so each page's answer is remembered
+// until the next presented frame (guest_pages_begin_frame).
+struct GuestPage {uint32_t page=~0u;uintptr_t host=0;bool writable=false;};
+static thread_local GuestPage guest_page_cache[1024];
+static thread_local unsigned guest_page_epoch=0;
+static unsigned guest_page_frame=1;
+static void guest_pages_begin_frame(){++guest_page_frame;}
+static const uint32_t* guest_page_table=nullptr;
+static BYTE* guest_page(uint32_t address,bool write){
+    const uint32_t page=address>>12;
+    const auto slot=(guest_page_table?guest_page_table:(const uint32_t*)((BYTE*)engine+engine_layout->guest_pages))+page;
+    if(!guest_page_table&&!readable(slot,4))return nullptr;
+    const uintptr_t host=*slot;
+    if(!host)return nullptr;
+    if(guest_page_epoch!=guest_page_frame){guest_page_epoch=guest_page_frame;for(auto& c:guest_page_cache)c.page=~0u;}
+    GuestPage& c=guest_page_cache[page&1023];
+    if(c.page!=page||c.host!=host){
+        MEMORY_BASIC_INFORMATION info{};
+        if(!VirtualQuery((const void*)host,&info,sizeof(info))||info.State!=MEM_COMMIT||(info.Protect&(PAGE_GUARD|PAGE_NOACCESS))||
+           (uintptr_t)info.BaseAddress+info.RegionSize<host+4096)return nullptr;
+        c.page=page;c.host=host;c.writable=info.Protect==PAGE_READWRITE;
+    }
+    if(write&&!c.writable)return nullptr;
+    return (BYTE*)host;
+}
 static void* writable_guest(uint32_t address,size_t size){
     if(!address||size>4096-(address&4095))return nullptr;
-    const auto slot=(const uint32_t*)((BYTE*)engine+engine_layout->guest_pages)+(address>>12);
-    if(!readable(slot,4)||!*slot)return nullptr;
-    auto ptr=(BYTE*)(uintptr_t)(*slot)+(address&4095);
-    MEMORY_BASIC_INFORMATION info{};
-    if(!VirtualQuery(ptr,&info,sizeof(info))||info.State!=MEM_COMMIT||info.Protect!=PAGE_READWRITE)return nullptr;
-    return ptr;
+    BYTE* page=guest_page(address,true);
+    return page?page+(address&4095):nullptr;
 }
 static bool fetch(uint32_t addr,void*out,size_t length){
     if(!addr||length>65536||uint64_t(addr)+length>0x100000000ULL)return false;
     auto dest=(BYTE*)out;
     while(length){
-        const auto slot=(const uint32_t*)((BYTE*)engine+engine_layout->guest_pages)+(addr>>12);
-        if(!readable(slot,4)||!*slot)return false;
-        const auto ptr=(const BYTE*)(uintptr_t)(*slot)+(addr&4095);
+        const BYTE* page=guest_page(addr,false);
+        if(!page)return false;
         size_t n=std::min(length,size_t(4096-(addr&4095)));
-        if(!readable(ptr,n))return false;
-        memcpy(dest,ptr,n);dest+=n;length-=n;addr+=(uint32_t)n;
+        memcpy(dest,page+(addr&4095),n);dest+=n;length-=n;addr+=(uint32_t)n;
     }
     return true;
 }
@@ -130,7 +153,7 @@ static void identify_terrain_page_table(){
         if(next<=pos)return;
         pos=next;
     }
-    terrain_page_table=table;
+    terrain_page_table=table;guest_page_table=table;
 }
 static bool terrain_count(uint32_t address,uint32_t& count){
     if(!terrain_page_table||(address&4095)>4092)return fetch(address,&count,4);
@@ -256,7 +279,7 @@ static bool install_world(){
     // skip the old horizontal rejection only. Vertical/depth branches follow.
     const auto& legacy=engine_layout->terrain_branches;
     for(auto&b:legacy)if(memcmp((BYTE*)engine+b.rva,b.bytes,6))return false;
-    if(deck_renderer)identify_terrain_page_table();
+    identify_terrain_page_table();if(!deck_renderer)terrain_page_table=nullptr;
     for(auto&b:legacy){auto p=(BYTE*)engine+b.rva;DWORD old,tmp;
         if(!VirtualProtect(p,6,PAGE_EXECUTE_READWRITE,&old))return false;
         memset(p,0x90,6);FlushInstructionCache(GetCurrentProcess(),p,6);VirtualProtect(p,6,old,&tmp);}
