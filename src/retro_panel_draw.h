@@ -181,6 +181,10 @@ static void draw_textures(Canvas& c,int selected,const TextureView& view){
     default:break;
     }
     row_label(c,Textures,selected,y,display_row,menu_locale::text(L"HD textures"),value,right,ink,colour);
+    // The backgrounds have a switch of their own; without the download there is nothing to switch.
+    const bool have=view.state==texture_installed||view.state==texture_update;
+    row_label(c,Backgrounds,selected,row_top(Backgrounds,false),display_row,menu_locale::text(L"HD backgrounds"),
+        have?menu_locale::text(display_settings.hd_backgrounds?L"On":L"Off"):L"—",right,ink,ink);
     if(view.state==texture_downloading||view.state==texture_verifying||view.state==texture_paused){
         const int top=y+display_row-3;
         c.box(left,top,right,top+3,track);
@@ -202,7 +206,7 @@ static std::wstring texture_help(const TextureView& view){
         swprintf(text,std::size(text),L"%d%%",view.percent);
         return menu_locale::format(L"Download paused at {}. Enter / A resumes it.",text);
     case texture_verifying:return menu_locale::text(L"Checking the downloaded file and its checksum.");
-    case texture_installed:return menu_locale::text(L"Sharper 3D textures and backgrounds. Optional download.");
+    case texture_installed:return menu_locale::text(L"Sharper textures for all 3D. Switches at once.");
     case texture_update:return menu_locale::text(L"Sharper 3D textures and backgrounds. Optional download.");
     default:
         return view.total_kib?menu_locale::format(L"Sharper 3D textures and backgrounds. Optional download of {}.",gigabytes(view.total_kib)):
@@ -320,6 +324,7 @@ static std::wstring help(int selected,const RetroSettings& s,retro_panel::Update
     if(failed)return menu_locale::text(L"Couldn’t save your changes. Try again.");
     if(selected==ReportBug)return menu_locale::text(L"Open the bug report form.");
     if(selected==Textures)return texture_help(texture_view());
+    if(selected==Backgrounds)return menu_locale::text(L"Sharper pre-rendered backgrounds. They come with the HD textures download.");
     if(selected==ModUpdate){
         wchar_t detail[96]{};
         if(update_detail)update_detail(detail,std::size(detail));
@@ -484,7 +489,7 @@ static bool draw(const RetroSettings& settings,int selected,GLuint target,int w,
     const auto update=page==retro_panel::Section::Display&&retro_panel::update_status?
         retro_panel::update_status():retro_panel::update_idle;
     const auto textures=page==retro_panel::Section::Display?texture_view():TextureView{};
-    const decltype(last_state) state={int(textures.state),textures.percent,int(textures.received_kib/104858),int(textures.total_kib/104858),display_settings.hd_textures,pw,ph,selected,bypass,failed,settings.mode,settings.lines,settings.pixelation,
+    const decltype(last_state) state={int(textures.state)+16*int(display_settings.hd_backgrounds),textures.percent,int(textures.received_kib/104858),int(textures.total_kib/104858),display_settings.hd_textures,pw,ph,selected,bypass,failed,settings.mode,settings.lines,settings.pixelation,
                                     settings.scanlines,settings.mask,settings.glow,settings.dither,settings.edge_softness,settings.ps1_raster,retro_panel::active_profile,retro_panel::dirty,settings.phosphors,display_settings.fps,display_settings.atlas,display_settings.wide,display_settings.field_sides,retro_panel::custom_exists,retro_panel::custom_base,settings.tv_screen,settings.phosphor_strength,settings.phosphor_sharpness,display_settings.fps_counter,update,
                                     settings.motion_blur,w,h,settings.auto_lines,int(page),settings.tv_enabled,display_settings.menu_scale,retro_panel::confirm_close,int(retro_panel::close_choice),retro_panel::choosing_section,int(retro_panel::pending_section),
                                     int(display_settings.menu_shortcut),int(display_settings.previous_filter_shortcut),int(display_settings.next_filter_shortcut),retro_panel::recording_shortcut,retro_panel::shortcut_target,int(retro_panel::shortcut_candidate),retro_panel::shortcut_progress,retro_panel::shortcut_too_many,retro_panel::shortcut_conflict,retro_panel::update_choice_open,retro_panel::close_update_now,retro_panel::update_close_failed,display_settings.fps_setting};
