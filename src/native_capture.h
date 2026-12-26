@@ -24,6 +24,20 @@ static void (__cdecl *foot_original)(void*);
 // Guest memory is reached through the engine's page table. Asking Windows
 // about a page costs a system call, so each page's answer is remembered
 // until the next presented frame (guest_pages_begin_frame).
+// The engine keeps part of the game's memory, its stack included, in its own data section. Windows
+// reports a page of it as read-write once written; Wine (Steam Deck) goes on calling it write-copy.
+// Both take a write. What was refused here used to be dropped without a word, and the engine then
+// read an argument that had never arrived.
+static bool takes_writes(const MEMORY_BASIC_INFORMATION& info){
+    DWORD protect=info.Protect&0xff;
+#ifdef GEO_QA_FULL
+    // Test builds only: 1 reports the engine's pages as Wine does, 2 also refuses them as before.
+    static const int as_wine=[]{int kind=0;if(FILE* f=fopen("FF8_geometry_writecopy_test.enabled","rb")){kind=1;if(fscanf(f,"%d",&kind)!=1)kind=1;fclose(f);}return kind;}();
+    if(as_wine&&info.Type==MEM_IMAGE&&protect==PAGE_READWRITE)protect=PAGE_WRITECOPY;
+    if(as_wine==2)return protect==PAGE_READWRITE;
+#endif
+    return protect==PAGE_READWRITE||protect==PAGE_WRITECOPY||protect==PAGE_EXECUTE_READWRITE||protect==PAGE_EXECUTE_WRITECOPY;
+}
 struct GuestPage {uint32_t page=~0u;uintptr_t host=0;bool writable=false;};
 static thread_local GuestPage guest_page_cache[1024];
 static thread_local unsigned guest_page_epoch=0;
@@ -42,7 +56,7 @@ static BYTE* guest_page(uint32_t address,bool write){
         MEMORY_BASIC_INFORMATION info{};
         if(!VirtualQuery((const void*)host,&info,sizeof(info))||info.State!=MEM_COMMIT||(info.Protect&(PAGE_GUARD|PAGE_NOACCESS))||
            (uintptr_t)info.BaseAddress+info.RegionSize<host+4096)return nullptr;
-        c.page=page;c.host=host;c.writable=info.Protect==PAGE_READWRITE;
+        c.page=page;c.host=host;c.writable=takes_writes(info);
     }
     if(write&&!c.writable)return nullptr;
     return (BYTE*)host;
@@ -173,7 +187,7 @@ static int16_t* terrain_points(uint32_t address,size_t size,ReadableRegion& writ
     if(ptr<writable.begin||end>writable.end){
         MEMORY_BASIC_INFORMATION info{};
         if(!VirtualQuery(reinterpret_cast<const void*>(ptr),&info,sizeof(info))||
-           info.State!=MEM_COMMIT||info.Protect!=PAGE_READWRITE)return nullptr;
+           info.State!=MEM_COMMIT||!takes_writes(info))return nullptr;
         writable.begin=reinterpret_cast<uintptr_t>(info.BaseAddress);
         writable.end=writable.begin+info.RegionSize;
         if(end>writable.end)return nullptr;
