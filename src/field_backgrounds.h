@@ -182,6 +182,8 @@ static int field_now=-2;static const Field* field=nullptr;static std::vector<BYT
 static std::unordered_map<GLint,Known> known;static std::unordered_map<GLint,Sharp> sharps;
 static std::unordered_map<GLint,unsigned> stamps;static unsigned frame_number=0,built_this_frame=0,passes=0,made=0;
 static std::vector<GLint> wanted;
+// The switch of the backgrounds, which is not the one of the 3D textures.
+static bool on(){return display_settings.hd_backgrounds&&hd_pack_installed.load(std::memory_order_relaxed);}
 static void touched(GLint id){if(state>0)++stamps[id];}
 static void drop(){
     for(auto& s:sharps){if(s.second.texture){hd_stale(s.second.texture);real_delete_textures(1,&s.second.texture);}if(s.second.detail)real_delete_textures(1,&s.second.detail);if(s.second.base)real_delete_textures(1,&s.second.base);}
@@ -440,7 +442,7 @@ struct CanvasScale{
 };
 // A draw samples `bound`: its sharp page if it is one of the field's and the page is ready. Leaves it bound.
 static GLuint page(GLint bound){
-    if(state<=0||!field||!active)return 0;
+    if(state<=0||!field||!active||!on())return 0;
     const auto last=hd_last.find(bound);const auto before=known.find(bound);
     if(before==known.end()&&(last==hd_last.end()||!last->second))return 0;          // not a page the game uploaded whole
     const auto stamp_at=stamps.find(bound);const unsigned stamp=stamp_at==stamps.end()?0:stamp_at->second;
@@ -468,8 +470,8 @@ static void frame(){
     active=current_scene_is_field();
     const int id=current_field_id();
     if(active&&id!=field_now)enter(id);
-    canvas_frame(hd_state>0&&field&&active);
-    if(hd_state<=0||!field){wanted.clear();return;}
+    canvas_frame(on()&&field&&active);
+    if(!on()||!field){wanted.clear();return;}
     // sharp pages nothing has drawn for a while: the game deleted their page
     if(!(frame_number%300))for(auto it=sharps.begin();it!=sharps.end();){
         if(frame_number-it->second.seen>600){
