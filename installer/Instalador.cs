@@ -13,12 +13,13 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("FF8 Reborn Installer")]
 [assembly: AssemblyProduct("FF8 Reborn")]
-[assembly: AssemblyVersion("1.7.1.0")]
+[assembly: AssemblyVersion("1.7.2.0")]
 
 internal static class Juego {
     internal const string Nombre = "FINAL FANTASY VIII Remastered";
     const string Original = "20179B6187E278F07B7373465D49D167A7E298F4BCA40C1B28D70D8D984191D9";
     const string Motor = "B0097E4EDD96FA2C32745B04328939EB8D182C2E89121D51405BC486B13F9108";
+    const string MotorGog = "6AE9B7C70ECBA60613BF0084F9DD30FA2B39D983CFE224AF6D922DD423891651";
     const string Anterior = "FA571A5249A5A6775CCF896172C459EFD005A466B1AB2C30DDA93A3916268BDA";
     const string RebornInicial = "1849E91A6ABA02D17C36847DAFB837C35221A1BE3B5F2CFB12FAA91BA8235999";
     const string RebornFranjas = "E18338E81CB66598617D08ED46FCE069C136F4B5DE768F00DB0E5C58BE1E801C";
@@ -53,6 +54,8 @@ internal static class Juego {
     const string RebornEnglish = "42ED54AD00B57263C9108B2B42EC7E7E36CB67C470903A8AB487C068E76A035F";
     static bool EsAnterior(string firma) {
         switch(firma) {
+            case "3D3F5195E91F647296DFA0148ED3F433FBA69398EA57F02C4391DFDA9D349CA0": // v1.7.2, GOG test build
+            case "A984CC370C3DCE5A55C00185D7B9EC3ED02A8440A57399DD81A4F9CEBD2EC165": // v1.7.1
             case "E6414B30F436CC1A3DD5708E6BF47060CABF9F1324FFFC3CE4605422635420E3": // v1.7.0
             case "7434DE02F179A40927AFC4A7A9EA6001C86A5BC4FF23A6D4A815F716AC293616": // v1.6.2
             case "FB2051176C5CBAD450AC9A661F5A43B68F4FE8AF8F4A80C246DE379B21B428AE": // v1.6.1
@@ -158,8 +161,10 @@ internal static class Juego {
             } catch(System.Security.SecurityException) {} catch(UnauthorizedAccessException) {}
         }
         foreach(var disco in DriveInfo.GetDrives()) if(disco.DriveType==DriveType.Fixed){
-            var ruta=Path.Combine(disco.Name,"GOG Games","FINAL FANTASY VIII - REMASTERED");
-            if(EsGog(ruta))return ruta;
+            foreach(var carpeta in new[]{"GOG Games",@"GOG Galaxy\Games"}){
+                var ruta=Path.Combine(disco.Name,carpeta,"FINAL FANTASY VIII - REMASTERED");
+                if(EsGog(ruta))return ruta;
+            }
         }
         return "";
     }
@@ -242,8 +247,10 @@ internal static class Juego {
     }
     static string Aplicar(string ruta,bool instalar) {
         Exigir(Directory.Exists(ruta),"Choose the FINAL FANTASY VIII Remastered folder.");
-        Exigir(!EsGog(ruta),"GOG edition detected. This renderer currently supports the Steam engine only.");
-        Exigir(Firma(Path.Combine(ruta,"FFVIII_EFIGS.dll"))==Motor,"Choose a compatible Steam installation of FFVIII Remastered for Windows (EFIGS).");
+        bool gog=EsGog(ruta);
+        Exigir(Firma(Path.Combine(ruta,"FFVIII_EFIGS.dll"))==(gog?MotorGog:Motor),gog?
+            "This GOG version of FFVIII Remastered is not supported. The mod needs version 1.0.3.":
+            "Choose a compatible Steam or GOG installation of FFVIII Remastered for Windows (EFIGS).");
         foreach(var nombre in new[]{"FFVIII","FFVIII_LAUNCHER"}) {
             var procesos=Process.GetProcessesByName(nombre);
             bool enUso=false;
@@ -287,7 +294,7 @@ internal static class Juego {
                     File.Replace(actualizar?anterior:copia,audio,null);
                     throw;
                 }
-                return LimpiarActualizaciones(ruta,"Mod installed. You can now launch the game from Steam.");
+                return LimpiarActualizaciones(ruta,gog?"Mod installed. You can now launch the game from GOG.":"Mod installed. You can now launch the game from Steam.");
             }
             File.Copy(copia,etapa);
             Exigir(Firma(etapa)==Original,"The original DLL backup could not be verified.");
@@ -367,7 +374,12 @@ internal sealed class Ventana : Form {
         Boton(instalar,"Install",292,161,242);instalar.TabIndex=3;
         instalar.Click+=delegate{
             if(!actual){Cambiar(true);return;}
-            try {Process.Start(new ProcessStartInfo("steam://rungameid/1026680"){UseShellExecute=true});}
+            try {
+                string elegida=carpeta.Text.Trim();
+                Process.Start(Juego.EsGog(elegida)?
+                    new ProcessStartInfo(Path.Combine(elegida,"FFVIII_LAUNCHER.exe")){UseShellExecute=true,WorkingDirectory=elegida}:
+                    new ProcessStartInfo("steam://rungameid/1026680"){UseShellExecute=true});
+            }
             catch(Exception e){estado.Text=e.Message;}
         };
         Boton(quitar,"Uninstall",632,161,155);quitar.TabIndex=4;quitar.Click+=delegate{Cambiar(false);};
@@ -384,7 +396,7 @@ internal sealed class Ventana : Form {
     bool actual;
     void ActualizarAcciones(bool instalado) {
         actual=instalado;
-        instalar.Text=actual?"Play on Steam":"Install";
+        instalar.Text=actual?(Juego.EsGog(carpeta.Text.Trim())?"Play":"Play on Steam"):"Install";
         quitar.Visible=actual||File.Exists(Path.Combine(carpeta.Text.Trim(),"FF8_geometry.installed"));
     }
     void RevisarCarpeta() {
@@ -394,11 +406,6 @@ internal sealed class Ventana : Form {
             bool gog=Juego.EsGog(ruta);
             if(edicion.Items.Count>0 && edicion.SelectedIndex>=0 && (edicion.SelectedIndex==1)!=gog)edicion.SelectedIndex=-1;
             tienda.Text=gog?"GOG edition":"Steam edition";
-            instalar.Enabled=!gog;
-            if(gog){
-                actual=false;instalar.Text="GOG support pending";quitar.Visible=false;
-                estado.Text="GOG installation found. Its engine still needs compatibility testing.";ultimaCarpeta=ruta;return;
-            }
             ActualizarAcciones(Juego.VersionActual(ruta));
             ultimaCarpeta=ruta;
             estado.Text=actual?"FF8 Reborn is installed.":"Close the game and its launcher before installing.";

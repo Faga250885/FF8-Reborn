@@ -503,6 +503,8 @@ static bool first=false;
 // fifteenth of a second (an effect of thousands of pieces, which the engine draws anew for each
 // frame). The battle keeps its speed; the frames left out are the in-between ones.
 static int frames_per_tick=4,showing=4;
+// Four frames a tick make 60 a second, two make 30 (the menu's choice).
+static int most_frames(){return rate==30?2:4;}
 static unsigned over_ticks=0,under_ticks=0,stat_reduced=0;
 static double left_at=0,left_swap=0;
 // Whether the tick being drawn is shown blended from the one before (not across a camera cut).
@@ -566,12 +568,12 @@ static void __cdecl draw(void* cpu){
     // Since the last tick was drawn: the game's own step and the showing of its last frame.
     // Time inside the system's swap is left out, where vertical sync waits for the screen.
     const double entered=now(),logic=left_at>0&&entered-left_at<.5?std::max(0.,entered-left_at-(real_swap_seconds-left_swap)):0;
-    // Another battle, or this one after a pause, starts from four again.
-    if(entered-left_at>=.5){frames_per_tick=4;over_ticks=under_ticks=0;}
+    // Another battle, or this one after a pause, starts from all of them again.
+    if(entered-left_at>=.5){frames_per_tick=most_frames();over_ticks=under_ticks=0;}
     // With the game's speed-up on, a tick lasts a third as long and is shown in one frame.
     const bool fast=boosted();
     const int shown=fast?1:frames_per_tick,stride=4/shown;double work=-real_swap_seconds;const unsigned late_before=late_frames;
-    if(shown<4&&!fast)++stat_reduced;
+    if(shown<most_frames()&&!fast)++stat_reduced;
     showing=shown;
     for(int k=stride;k<=4;k+=stride){
         wait_frame(fast?45.:15.*shown);
@@ -594,7 +596,7 @@ static void __cdecl draw(void* cpu){
         work+=real_swap_seconds;
         const double tick=1./15,each=std::max(0.,work)/shown;const unsigned late=late_frames-late_before;
         if(shown>1&&late>=(unsigned)std::max(1,shown-1)){under_ticks=0;if(++over_ticks>=3){frames_per_tick=shown/2;over_ticks=0;}}
-        else if(shown<4&&!late&&shown*2*each+logic<tick*.85){over_ticks=0;if(++under_ticks>=4){frames_per_tick=shown*2;under_ticks=0;}}
+        else if(shown<most_frames()&&!late&&shown*2*each+logic<tick*.85){over_ticks=0;if(++under_ticks>=4){frames_per_tick=shown*2;under_ticks=0;}}
         else over_ticks=under_ticks=0;
     }
     left_at=now();left_swap=real_swap_seconds;
@@ -624,7 +626,8 @@ static void (__cdecl *wipe_original)(void*);
 static void (__cdecl *flash_original)(void*);
 static void (__cdecl *color_original)(void*);
 template<int N> static void __cdecl step(void* cpu){
-    if(battle_stage<2){original[N](cpu);return;}
+    // At 30 it is the game's own: it already draws the swirl 30 times a second.
+    if(battle_stage<2||rate==30){original[N](cpu);return;}
     count=rd32(reg(cpu,0x2c)+4);
     if(boosted()){
         // The game's speed-up: its swirl takes a step every 11 ms. Whole steps, 90 a second, the counter left to the game.

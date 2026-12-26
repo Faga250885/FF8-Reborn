@@ -10,7 +10,7 @@ From the repository root, point the script to the include directory containing `
 
 The outputs are `dist/FF8-Reborn-Setup.exe` for Windows, `dist/FF8-Reborn-Deck-Setup` for the SteamOS desktop and `dist/FF8-Reborn-Deck.pyz` for the Linux command line. The SteamOS executable is a static x86-64 Linux launcher with the Python installer archive appended. It opens the bundled installer with the system Python and displays Zenity dialogs. The SteamOS packages embed `dist/deck/libvgmstream.dll`, compiled with `GEO_STEAM_DECK` for Proton. The Windows installer embeds the standard renderer. The original game, Steamworks runtime and original audio library come from the user's Steam installation.
 
-The renderer and filter are in `src/`. The setup window and installation checks are in `installer/`. Steam ownership is checked using the game's initialized Steam session. [Steamworks ownership API](https://partner.steamgames.com/doc/api/ISteamApps#GetAppOwner).
+The renderer and filter are in `src/`. The setup window and installation checks are in `installer/`. On the Steam edition, ownership is checked using the game's initialized Steam session; the GOG edition, recognized by its engine, has no DRM and is not asked. [Steamworks ownership API](https://partner.steamgames.com/doc/api/ISteamApps#GetAppOwner).
 
 ## Renderer builds
 
@@ -54,7 +54,7 @@ $libs = '-lopengl32','-lgdi32','-luser32','-lcomctl32','-lwinhttp','-ladvapi32'
 foreach ($file in Get-ChildItem tests -Filter '*.cpp') {
     $test = $file.BaseName
     $defines = @('-DGEO_STEAM_DECK')
-    if ($test -eq 'deck_native_fields') { $defines += '-DGEO_NATIVE_CAPTURE' }
+    if ($test -notin 'transfer_meter','texture_download') { $defines += '-DGEO_NATIVE_CAPTURE' }
     zig c++ -target x86-windows-gnu -march=znver2 -ffp-contract=off -std=c++17 -O2 -UNDEBUG @defines "-I$GlewInclude" $file.FullName -o "dist/$test.exe" @libs
     if ($LASTEXITCODE) { throw "$test build failed" }
     & "./dist/$test.exe"

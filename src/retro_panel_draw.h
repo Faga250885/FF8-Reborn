@@ -216,12 +216,21 @@ static std::wstring texture_help(const TextureView& view){
 static void draw_display(Canvas& c,int selected,retro_panel::UpdateState update,UpdateMeter meter,const std::wstring& available){
     using namespace retro_panel;
     const wchar_t* counter_sizes[]={menu_locale::text(L"Off"),menu_locale::text(L"Small"),menu_locale::text(L"Medium"),menu_locale::text(L"Large")};
-    const std::wstring fps=display_settings.fps_setting?L"60 FPS":menu_locale::text(L"Original");
+    // On the Steam Deck the value says which one to pick.
+    const int rate=display_settings.fps_setting;
+    const wchar_t* fps=menu_locale::text(!rate?L"Original":rate==30?(steam_deck?L"30 FPS (recommended)":L"30 FPS"):
+                                         steam_deck?L"60 FPS (experimental)":L"60 FPS");
     const wchar_t* labels[]={menu_locale::text(L"Full-screen map"),menu_locale::text(L"Aspect ratio"),menu_locale::text(L"Frame rate"),menu_locale::text(L"Blurred sidebars"),menu_locale::text(L"FPS counter")};
     const wchar_t* values[]={display_settings.atlas?L"Reborn":menu_locale::text(L"Original"),display_settings.wide?menu_locale::text(L"Widescreen"):menu_locale::text(L"Original (4:3)"),
-        fps.c_str(),display_settings.field_sides?menu_locale::text(L"On"):menu_locale::text(L"Off"),counter_sizes[display_settings.fps_counter]};
+        fps,display_settings.field_sides?menu_locale::text(L"On"):menu_locale::text(L"Off"),counter_sizes[display_settings.fps_counter]};
     for(int i=Map;i<=Counter;++i)
         row_label(c,i,selected,row_top(i,false),display_row,labels[i-Map],values[i-Map],display_width-9);
+    for(const auto& [id,title,spread]:{std::tuple{BattleMenus,L"Battle menus",display_settings.wide_battle_menus},
+                                       std::tuple{GeneralMenus,L"General menus",display_settings.wide_menus}}){
+        const bool wide=display_settings.wide;
+        row_label(c,id,selected,row_top(id,false),display_row,menu_locale::text(title),
+                  menu_locale::text(wide&&spread?L"Widescreen":L"Original (4:3)"),display_width-9,wide?ink:muted,wide?ink:muted);
+    }
     draw_textures(c,selected,texture_view());
     draw_update(c,selected,update,meter,available);
 }
@@ -343,7 +352,10 @@ static std::wstring help(int selected,const RetroSettings& s,retro_panel::Update
         case MenuShortcut:case PreviousFilterShortcut:case NextFilterShortcut:
             return menu_locale::text(L"Enter / A records a shortcut. Left restores its default.");
         case Aspect:return menu_locale::text(L"Set the game screen format.");
-        case FPS:return menu_locale::text(L"Run the game engine itself at 60 FPS, or at its own rate.");
+        case FPS:return menu_locale::text(steam_deck?L"30 FPS is the stable choice on Steam Deck. 60 FPS is experimental.":
+                                                        L"Original keeps the game's own rate: 15 FPS in battles, 30 elsewhere.");
+        case BattleMenus:return menu_locale::text(display_settings.wide?L"Commands and HP at the screen edges, or in the middle as in the original.":L"Needs the widescreen aspect ratio.");
+        case GeneralMenus:return menu_locale::text(display_settings.wide?L"Main menu, items, shops, results, title and small map.":L"Needs the widescreen aspect ratio.");
         case Map:return menu_locale::text(L"Choose the artwork for the full-screen map.");
         case Sides:return menu_locale::text(L"Blend the sides of pre-rendered scenes.");
         case Counter:return menu_locale::text(L"Set the size of the FPS counter.");
@@ -498,7 +510,7 @@ static bool draw(const RetroSettings& settings,int selected,GLuint target,int w,
     const decltype(last_state) state={int(textures.state)+16*int(display_settings.hd_backgrounds),textures.percent,int(textures.received_kib/104858),int(textures.total_kib/104858),display_settings.hd_textures,pw,ph,selected,bypass,failed,settings.mode,settings.lines,settings.pixelation,
                                     settings.scanlines,settings.mask,settings.glow,settings.dither,settings.edge_softness,settings.ps1_raster,retro_panel::active_profile,retro_panel::dirty,settings.phosphors,display_settings.fps,display_settings.atlas,display_settings.wide,display_settings.field_sides,retro_panel::custom_exists,retro_panel::custom_base,settings.tv_screen,settings.phosphor_strength,settings.phosphor_sharpness,display_settings.fps_counter,update,
                                     settings.motion_blur,w,h,settings.auto_lines,int(page),settings.tv_enabled,display_settings.menu_scale,retro_panel::confirm_close,int(retro_panel::close_choice),retro_panel::choosing_section,int(retro_panel::pending_section),
-                                    int(display_settings.menu_shortcut),int(display_settings.previous_filter_shortcut),int(display_settings.next_filter_shortcut),retro_panel::recording_shortcut,retro_panel::shortcut_target,int(retro_panel::shortcut_candidate),retro_panel::shortcut_progress,retro_panel::shortcut_too_many,retro_panel::shortcut_conflict,retro_panel::update_choice_open,retro_panel::close_update_now,retro_panel::update_close_failed,display_settings.fps_setting};
+                                    int(display_settings.menu_shortcut),int(display_settings.previous_filter_shortcut),int(display_settings.next_filter_shortcut),retro_panel::recording_shortcut,retro_panel::shortcut_target,int(retro_panel::shortcut_candidate),retro_panel::shortcut_progress,retro_panel::shortcut_too_many,retro_panel::shortcut_conflict,retro_panel::update_choice_open,retro_panel::close_update_now,retro_panel::update_close_failed,display_settings.fps_setting+100*int(display_settings.wide_battle_menus)+200*int(display_settings.wide_menus)};
     UpdateMeter meter=last_meter;
     unsigned update_revision=0;
 #ifdef GEO_NATIVE_CAPTURE

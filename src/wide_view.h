@@ -268,6 +268,7 @@ struct WideView {
         const int mode=frame.layout();
         if(!requested||frame.field_movie||(!gameplay_layout(mode)&&mode!=6)||frame.w<1||frame.h<1)return;
         if(mode==6){
+            if(!display_settings.wide_menus)return;
             int top=frame.menu_top,bottom=frame.menu_bottom,half_width=frame.menu_half_width;
             if(frame.mode==after_battle_mode){
                 // Results are composed natively even at 60/120 FPS. Only
@@ -334,12 +335,15 @@ struct WideView {
                     horizontal=1;
                     break;
                 }
+                else if(!display_settings.wide_menus)continue;
                 else if(op.vertices.size()==6&&l==372&&r==628&&t==264&&b==456){map_target=op.target;map_right=628;}
                 else if(op.vertices.size()>6&&l>=436&&r<=604&&r-l>=80&&t>=290&&b<=464){map_target=op.target;map_right=600;}
             }
         }
         if(battle&&horizontal<1){
             find_battle_backdrop(frame.ops);
+            // Left where the game puts it, in the middle of the wide picture.
+            if(!display_settings.wide_battle_menus)return;
             bool centered_gauge=false;
             for(const auto& op:frame.ops){
                 if(!op.target||op.clear||op.state.viewport[2]!=scene_width||
