@@ -17,6 +17,13 @@ static Event run(NativePaceGuard& guard,double& time,int mode,double interval,do
 }
 
 int main(){
+    {
+        // Late ticks on the world map, then the change to a battle (mode 3003) before the window ends:
+        // the guard must not act during the change.
+        NativePaceGuard guard;double time=1;
+        assert(run(guard,time,2,1./15.,1.7,true)==Event::none);
+        assert(run(guard,time,3003,1./15.,5,true)==Event::none&&guard.state==State::watching);
+    }
     // Punctual 30 Hz fields never trigger the guard.
     {
         NativePaceGuard guard;double time=1;

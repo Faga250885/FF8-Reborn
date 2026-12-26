@@ -215,8 +215,21 @@ static uint32_t guest(void* cpu,uint32_t rva,uint32_t stack,std::initializer_lis
 // What the battle loop does between drawing its table and starting the next
 // frame: flush the driver's layers, present, clear, begin the next scene.
 static void present_and_begin(void* cpu,uint32_t stack){
-    const uint32_t object=guest(cpu,0x9f410,stack,{});
-    if(!object)return;
+    uint32_t object=guest(cpu,0x9f410,stack,{});
+#ifdef GEO_QA_FULL
+    // Test builds only: the display object as a Steam Deck has shown it.
+    static const bool no_object_test=GetFileAttributesA("FF8_geometry_noobject_test.enabled")!=INVALID_FILE_ATTRIBUTES;
+    if(no_object_test)object=0xffffffffu;
+#endif
+    // The engine's display object is not always usable: a Steam Deck closed as a battle started, with
+    // the engine reading through a bad one in the first call below. Without it this in-between
+    // frame is simply not shown; the tick's last frame is presented by the game itself.
+    uint32_t probe=0;
+    if(!object||!native_pose::fetch(object+0xa74,&probe,4)){
+        static unsigned told=0;
+        if(told<4){++told;char line[120];snprintf(line,sizeof(line),"engine battle: no display object (%08x), in-between frame not shown\n",object);log(line);}
+        return;
+    }
     if(!rd32(0x1cff844)){
         guest(cpu,0x2fe020,stack,{});guest(cpu,0x2441a0,stack,{});
         guest(cpu,0x104830,stack,{1,object});guest(cpu,0x305f20,stack,{});
