@@ -29,6 +29,8 @@ enum UpdateState { update_idle, update_checking, update_current, update_availabl
 static UpdateState (*update_status)()=nullptr;
 static void (*update_action)()=nullptr;
 static void (*report_action)()=nullptr;
+// What the report row shows on its right while a report is sent from the game (Steam Deck).
+static const wchar_t* (*report_note)()=nullptr;
 static void (*update_detail)(wchar_t* text,size_t capacity)=nullptr;
 static void (*update_bytes)(unsigned& received,unsigned& total)=nullptr;
 static bool (*close_for_update)()=nullptr;
