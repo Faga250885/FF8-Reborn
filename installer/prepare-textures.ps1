@@ -5,10 +5,11 @@ param(
     [string]$Output
 )
 # Cut the pack of sharper textures into the pieces a release publishes and write the list the
-# mod reads from updates/textures.txt. -Source names the folder or folders holding the four
-# files. The pieces go to dist/textures-<number>/ and the list to dist/updates/textures.txt.
+# mod reads from updates/textures2.txt. -Source names the folder or folders holding the six
+# files. The pieces go to dist/textures-<number>/ and the list to dist/updates/textures2.txt.
+# (updates/textures.txt is the list of the packs of four files, read by FF8 Reborn up to 1.6.2: it stays as it is.)
 $ErrorActionPreference='Stop'
-$names='FF8_texhd.idx','FF8_texhd.dat','FF8_texhd_parts.idx','FF8_texhd_parts.dat'
+$names='FF8_texhd.idx','FF8_texhd.dat','FF8_texhd_parts.idx','FF8_texhd_parts.dat','FF8_texbg.idx','FF8_texbg.dat'
 $dist=(New-Item -ItemType Directory -Force -Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist')).FullName
 if(!$Output){$Output=Join-Path $dist "textures-$Number"}
 $pieces=(New-Item -ItemType Directory -Force -Path $Output).FullName
@@ -19,7 +20,7 @@ $buffer=New-Object byte[] $size
 $sha=[Security.Cryptography.SHA256]::Create()
 $list=New-Object Collections.Generic.List[string]
 $hashes=New-Object Collections.Generic.List[string]
-$list.Add('FF8-Reborn-textures-1');$list.Add("$Number");$list.Add("$size")
+$list.Add('FF8-Reborn-textures-2');$list.Add("$Number");$list.Add("$size")
 $count=0
 foreach($name in $names){
     $file=$Source|ForEach-Object{Join-Path $_ $name}|Where-Object{Test-Path -LiteralPath $_ -PathType Leaf}|Select-Object -First 1
@@ -46,6 +47,6 @@ foreach($name in $names){
 }
 if($count -gt 999){throw "The pack needs $count pieces; the mod accepts 999. Use larger pieces."}
 $text=(($list+$hashes) -join "`n")+"`n"
-[IO.File]::WriteAllText((Join-Path $updates 'textures.txt'),$text,(New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText((Join-Path $updates 'textures2.txt'),$text,(New-Object Text.UTF8Encoding $false))
 Write-Output "$count pieces in $pieces"
-Write-Output (Join-Path $updates 'textures.txt')
+Write-Output (Join-Path $updates 'textures2.txt')

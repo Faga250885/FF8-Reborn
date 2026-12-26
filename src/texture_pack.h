@@ -1,7 +1,7 @@
 // The optional pack of sharper textures, fetched from its row in the menu. A worker reads the
 // list on the main branch, downloads the release's pieces in order, checks each against the
 // list and appends it to the file it belongs to. A small record next to the game lets a later
-// session carry on where this one stopped. The four files take their real names only when all
+// session carry on where this one stopped. The files take their real names only when all
 // of them are complete, so the renderer never opens half a pack. A pack already installed is
 // renewed the same way when the list names a higher number: the pieces whose checksum the
 // installed files already hold are copied from them, the others downloaded, and the old pack
@@ -50,7 +50,7 @@ static uint64_t length(const std::wstring& path){
     return (uint64_t(data.nFileSizeHigh)<<32)|data.nFileSizeLow;
 }
 static bool installed(){
-    for(unsigned i=0;i<texture_feed::file_count;++i)if(!length(file(i,false)))return false;
+    for(unsigned i=0;i<texture_feed::base_count;++i)if(!length(file(i,false)))return false;
     return true;
 }
 static unsigned receipt(){
@@ -177,7 +177,7 @@ static void attempt(){
     bool asked=false,recorded=false;
     try{
         const Origin from=origin();
-        const auto list=get(from.list,L"/Faga250885/FF8-Reborn/main/updates/textures.txt",128*1024);
+        const auto list=get(from.list,L"/Faga250885/FF8-Reborn/main/updates/textures2.txt",128*1024);
         texture_feed::Pack pack;
         if(!texture_feed::parse({reinterpret_cast<const char*>(list.data()),list.size()},pack))
             throw std::runtime_error("HD textures need a newer FF8 Reborn.");

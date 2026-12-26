@@ -16,6 +16,7 @@ import zipfile
 ENGINE = "b0097e4edd96fa2c32745b04328939eb8d182c2e89121d51405bc486b13f9108"
 AUDIO = "20179b6187e278f07b7373465d49d167a7e298f4bca40c1b28d70d8d984191d9"
 RELEASES = {
+    "d29e097088e438f595a06fe8dbef0bba8ad1e0b7f1c456fe8b09d3238970d0b9",
     "c0c5685449c3b25c9e75194023123e95b290e0bd9365e055cfb3230b4e7daf40",
     "270c35f05103fa1f610f8b098e60eba734cd7ef0deef63bcb10ba147139851e3",
     "7c9317ae40ec461d20dd3f9edd092f39e4beab5a0c2a0b111502c64d7d610867",
@@ -155,7 +156,8 @@ def clear_renderer_updates(game):
 def clear_textures(game):
     """Remove the optional pack of sharper textures the mod downloads from its menu."""
     names = ["FF8_texhd.download", "FF8_texhd.txt"]
-    for piece in ("FF8_texhd.idx", "FF8_texhd.dat", "FF8_texhd_parts.idx", "FF8_texhd_parts.dat"):
+    for piece in ("FF8_texhd.idx", "FF8_texhd.dat", "FF8_texhd_parts.idx", "FF8_texhd_parts.dat",
+                  "FF8_texbg.idx", "FF8_texbg.dat"):
         names += [piece, piece + ".part"]
     for name in names:
         path = game / name
