@@ -50,7 +50,7 @@ int main(){
     press(select);press(select|rb);assert(active_profile==9);
     press(select);press(select|start);assert(open&&owner==0&&capture_pad);
     tap(down,1);assert(row==Aspect);
-    press(0);tap(down);assert(row==FPS);
+    press(0);tap(down);assert(row==BattleMenus);
     key(VK_F8);assert(!open&&!capture_pad);key(VK_F8);assert(open&&row==Aspect);
 
     // The act of starting a recording with A cannot record that same press.

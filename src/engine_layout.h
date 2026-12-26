@@ -16,6 +16,9 @@ struct EngineLayout {
     struct Branch {uint32_t rva; BYTE bytes[6];} terrain_branches[3];
     // Guest: which map the world map shows (0 none, 1 globe, 2 flat, 3 full screen).
     uint32_t map_view;
+    // Host: the store's folder name in the save path, L"Steam\\" or L"GOG\\". Apart from it and one
+    // call that asks Steam for the account, both stores ship the same engine.
+    uint32_t store;
 };
 
 static constexpr EngineLayout engine_layouts[]={
@@ -30,7 +33,8 @@ static constexpr EngineLayout engine_layouts[]={
         {0x91764b,0x917853},0x21e390,{0x204b390,0x204b3b4},
         {{0x8b30e0,{0x0f,0x85,0x4a,1,0,0}},
          {0x8b3151,{0x0f,0x84,0xd9,0,0,0}},{0x906189,{0x0f,0x84,0x1b,0x15,0,0}}},
-        0xc75cf8
+        0xc75cf8,
+        0x16d2a46
     },
     {
         L"FFVIII_JP.dll","Japanese",0x61ec4421,0x1e06000,
@@ -43,7 +47,8 @@ static constexpr EngineLayout engine_layouts[]={
         {0x950bf2,0x950dfa},0x21f020,{0x254f470,0x254f494},
         {{0x8edbc8,{0x0f,0x85,0x5d,1,0,0}},
          {0x8edc3e,{0x0f,0x84,0xe7,0,0,0}},{0x93fc0e,{0x0f,0x84,0xf4,0x14,0,0}}},
-        0xe797b0
+        0xe797b0,
+        0x16e3156
     },
 };
 
@@ -60,4 +65,11 @@ static bool matches_engine(const BYTE* base,const EngineLayout& layout){
         nt->FileHeader.TimeDateStamp==layout.timestamp&&
         nt->OptionalHeader.SizeOfImage==layout.image_size&&
         !memcmp(base+layout.timer,timer_bytes,sizeof(timer_bytes));
+}
+
+enum class GameStore { unknown, steam, gog };
+static GameStore game_store(const BYTE* base,const EngineLayout& layout){
+    if(!memcmp(base+layout.store,L"Steam\\",12))return GameStore::steam;
+    if(!memcmp(base+layout.store,L"GOG\\",8))return GameStore::gog;
+    return GameStore::unknown;
 }
