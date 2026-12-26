@@ -1,12 +1,12 @@
 # FF8 Reborn
 
-**[Download for Windows](https://github.com/Faga250885/FF8-Reborn/releases/latest/download/FF8-Reborn-Setup.exe)** · **[Download for Steam Deck](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.2-deck.2/FF8-Reborn-Deck-Setup)** · [Leer en español](README.es.md) · [Screenshot gallery](docs/GALLERY.md)
+**[Download for Windows](https://github.com/Faga250885/FF8-Reborn/releases/latest/download/FF8-Reborn-Setup.exe)** · **[Download for Steam Deck](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.2-deck.3/FF8-Reborn-Deck-Setup)** · [Leer en español](README.es.md) · [Screenshot gallery](docs/GALLERY.md)
 
 > [!IMPORTANT]
 > **Version 1.5: the game engine runs at 60 FPS.** FF8 Reborn no longer generates in-between frames. It now makes FINAL FANTASY VIII's own engine advance and draw 60 times per second in towns, on the world map and in battle. For stability, this version offers **Original** or **60 FPS**; a 120 FPS version will follow. [How it works and why it is better](#the-engine-at-60-fps)
 
 > [!NOTE]
-> **Steam Deck.** Version 1.7.2-deck.2 carries the same 60 FPS engine. It was built and tested with the Deck renderer on a Windows PC and has not yet been measured on a physical Deck. If the console cannot hold 60 FPS in a kind of scene, the mod returns to the game's own frame rate there. Use **Display → Check for updates** and restart the game to get the [Deck update](https://github.com/Faga250885/FF8-Reborn/releases/tag/v1.7.2-deck.2).
+> **Steam Deck.** Version 1.7.2-deck.3 carries the same 60 FPS engine. It was built and tested with the Deck renderer on a Windows PC and has not yet been measured on a physical Deck. If the console cannot hold 60 FPS in a kind of scene, the mod returns to the game's own frame rate there. Use **Display → Check for updates** and restart the game to get the [Deck update](https://github.com/Faga250885/FF8-Reborn/releases/tag/v1.7.2-deck.3).
 
 FF8 Reborn is a free visual mod for **FINAL FANTASY VIII Remastered** on Steam. It runs the game engine itself at 60 FPS on Windows and Steam Deck, with no generated frames, or leaves the original frame rate. Widen the view in battle and on the world map, and tune the way character models blend into prerendered backgrounds. Change the settings while playing.
 
@@ -79,15 +79,20 @@ These previews use the current mod renderer over a captured game scene. See the 
 
 **Known limits.** On the test PC, the storm of Quezacotl (2 to 4 seconds) and the arrival of Doomtrain (about 6 seconds) draw more than a thousand pieces per frame and are shown at 30 frames per second, then return to 60. Some summon and spell effects were made for the 4:3 picture. In widescreen, Siren's wave and light shafts or Shiva's field of ice end where the 4:3 picture ended, as in earlier versions. Triple Triad keeps its 4:3 board between side bars.
 
+## What is new on Steam Deck 1.7.2-deck.3
+
+- **The real cause of the crash at the start of battles.** 1.7.2-deck.2 did not fix it. The engine keeps its stack in a kind of memory that SteamOS describes differently from Windows; the mod took it for read-only and silently skipped writing there, so the engine received a wrong value. The mod now recognizes that memory. The crash was reproduced on Windows by describing the memory as SteamOS does, and no longer happens; it still has to be confirmed on a physical Deck.
+- **The change to a battle stays in widescreen.** One corner without a valid position made the mod give up the whole frame and show it in 4:3. Now only that piece is left out.
+
 ## What is new on Steam Deck 1.7.2-deck.2
 
-- **The game no longer closes when a battle starts.** A player's report showed the cause: as the battle began, the mod asked the engine for an in-between frame while the engine's display data was not usable yet. The mod now checks that data first and skips the frame. The crash was reproduced on a Windows PC with the Deck renderer and no longer happens there; it still has to be confirmed on a physical Deck.
+- **First attempt at the crash when a battle starts** (completed in 1.7.2-deck.3). A player's report showed the cause: as the battle began, the mod asked the engine for an in-between frame while the engine's display data was not usable yet. The mod now checks that data first and skips the frame. The crash was reproduced on a Windows PC with the Deck renderer and no longer happens there; it still has to be confirmed on a physical Deck.
 - **No frame rate change between scenes.** The check that returns a slow scene to the game's own rate no longer acts during the change from the map to a battle.
 
 ## What is new on Steam Deck 1.7.2-deck.1
 
 - **Report a bug works on the Deck.** The row used to open a form in a browser, which Game Mode does not have. **Display → Report a bug** now sends this session's log and the previous one straight from the game, and shows **Sending…**, **Sent** or **Not sent**.
-- **A crash leaves a note.** If the game closes with an error, the log records what failed and where. Some Decks close when a battle starts: after that happens, open the game again and choose **Report a bug**, so the cause can be found and fixed. Fixed in 1.7.2-deck.2.
+- **A crash leaves a note.** If the game closes with an error, the log records what failed and where. Some Decks close when a battle starts: after that happens, open the game again and choose **Report a bug**, so the cause can be found and fixed. Fixed in 1.7.2-deck.3.
 
 ## What is new in version 1.7.1
 
@@ -179,18 +184,18 @@ The animation was recorded with version 1.4, which still offered a 120 FPS targe
 | **Original** | The game draws at its native pace, usually around 30 FPS. | The game draws combat at its native pace, usually around 15 FPS. |
 | **60 FPS** (default on a new install) | The game engine runs at 60 ticks per second. | Logic stays at 15 ticks per second and the engine draws 60 frames per second with in-between poses. |
 
-The Deck uses the same 60 FPS engine as Windows. [How it works](#the-engine-at-60-fps). Movies keep their native timing. Version 1.7.2-deck.2 was tested with the Deck renderer on Windows and has not yet been measured on a physical Deck. If the console cannot hold 60 FPS, for example with the console's limit set to 40 FPS, the mod returns to the game's own frame rate in that kind of scene.
+The Deck uses the same 60 FPS engine as Windows. [How it works](#the-engine-at-60-fps). Movies keep their native timing. Version 1.7.2-deck.3 was tested with the Deck renderer on Windows and has not yet been measured on a physical Deck. If the console cannot hold 60 FPS, for example with the console's limit set to 40 FPS, the mod returns to the game's own frame rate in that kind of scene.
 
 ### Install or update on Steam Deck
 
 If you have version **1.4.0-deck.1** or later, press **View + Menu → Check for updates → Download update**. When **Update ready** appears, close FFVIII and its launcher, then reopen the game. An existing **Original** selection is preserved; a saved 30 or 60 FPS becomes the engine's 60 FPS. For a first install, follow the steps below.
 
 1. Install **FINAL FANTASY VIII Remastered** from Steam. Close the game and its launcher.
-2. Switch to Desktop Mode and download [FF8-Reborn-Deck-Setup](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.2-deck.2/FF8-Reborn-Deck-Setup).
+2. Switch to Desktop Mode and download [FF8-Reborn-Deck-Setup](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.2-deck.3/FF8-Reborn-Deck-Setup).
 3. In Dolphin, right-click the downloaded file. Under **Properties → Permissions**, check **Is executable** and click **OK**.
 4. Double-click the file and choose **Install**. When it finishes, return to Gaming Mode and launch FFVIII from Steam. Press **View + Menu** together to open the mod settings.
 
-The installer finds registered Steam libraries, including microSD cards. If it asks you to locate a library, choose the folder containing `steamapps`. To remove the mod, close the game, reopen the installer and select **Uninstall**. The graphical installer uses Python 3.8+ and Zenity. A [command-line installer](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.2-deck.2/FF8-Reborn-Deck.pyz) is also available.
+The installer finds registered Steam libraries, including microSD cards. If it asks you to locate a library, choose the folder containing `steamapps`. To remove the mod, close the game, reopen the installer and select **Uninstall**. The graphical installer uses Python 3.8+ and Zenity. A [command-line installer](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.2-deck.3/FF8-Reborn-Deck.pyz) is also available.
 
 If a release has just appeared and the menu says **Up to date**, compare **Display → Installed version** with the Deck release linked above. GitHub can take a few minutes to show the new release to the game. Select **Check for updates** again. When the row changes to **Download update**, press **A** again to download it. You can also close FFVIII and choose **Update or repair** in the Desktop Mode installer to update while keeping your settings.
 
