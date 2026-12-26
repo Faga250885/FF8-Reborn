@@ -2513,11 +2513,34 @@ static void APIENTRY enable_client_state_hook(GLenum cap){
     else if(cap==GL_NORMAL_ARRAY)array_shadow.normal.enabled=true;
     else if(cap==GL_TEXTURE_COORD_ARRAY){const int unit=shadow_client_unit();if(array_shadow.valid)array_shadow.uv[unit].enabled=true;}
 }
-static void read_array(const Array&a,unsigned index,float*out,bool color) {
-    const BYTE*p=a.p+size_t(index)*a.stride;
+// Which components of the vertex are not a number, one bit each. They read as zero.
+static unsigned read_array(const Array&a,unsigned index,float*out,bool color) {
+    const BYTE*p=a.p+size_t(index)*a.stride;unsigned bad=0;
     for(int j=0;j<a.size;j++){if(a.type==GL_FLOAT)memcpy(out+j,p+j*4,4);else out[j]=color?p[j]/255.f:float(p[j]);
-        demand(std::isfinite(out[j]),"nonfinite vertex data");}
+        if(!std::isfinite(out[j])){out[j]=0;bad|=1u<<j;}}
+    return bad;
 }
+// A piece with a corner that is not a number is not drawn by the graphics card. Leave out that
+// piece and no more: giving up the whole frame showed the change to a battle in 4:3 on a Steam Deck.
+template<class Vertices>
+static void drop_piece(Vertices& vertices,int count,int bad,GLenum mode){
+    const int corners=mode==GL_TRIANGLES?3:mode==GL_QUADS?4:mode==GL_LINES?2:mode==GL_POINTS?1:0;
+    if(corners>1){
+        const int first=bad-bad%corners;
+        for(int i=first;i<first+corners&&i<count;++i){auto& p=vertices[i].p;p[0]=p[1]=p[2]=0;p[3]=1;}
+    }else if(!corners&&bad>0)memcpy(vertices[bad].p,vertices[bad-1].p,sizeof(vertices[bad].p));
+}
+static void report_nonfinite(const char* what,GLenum mode,int count){
+    static unsigned told=0;if(told>=8)return;++told;
+    char line[160];snprintf(line,sizeof(line),"vertex data: a %s is not a number (primitive %x, %d vertices, game mode %d)\n",what,mode,count,game_mode());log(line);
+}
+#ifdef GEO_QA_FULL
+// Test builds only: spoils some vertices of the change to a battle. 2 also gives up the frame, as before.
+static int nonfinite_test(){
+    static const int kind=[]{int k=0;if(FILE* f=fopen("FF8_geometry_nonfinite_test.enabled","rb")){k=1;if(fscanf(f,"%d",&k)!=1)k=1;fclose(f);}return k;}();
+    return kind&&game_mode()==3003?kind:0;
+}
+#endif
 static uint64_t hash(uint64_t h,const void*p,size_t n){auto b=(const BYTE*)p;while(n--){h^=*b++;h*=1099511628211ULL;}return h;}
 template<class Index,class Visitor>
 static void visit_draw_indices(const BYTE* indices,GLsizei count,Visitor visit){
@@ -2587,12 +2610,25 @@ static void read_draw_vertices(Op& op,unsigned inputs,GLsizei count,GLenum type,
         glGetFloatv(GL_CURRENT_TEXTURE_COORDS,constant_uv[j]);
     }
     if(active>=0)pActiveTexture(active);
+    static std::vector<int> spoiled;spoiled.clear();const char* other=nullptr;
+#ifdef GEO_QA_FULL
+    const int spoil=nonfinite_test();
+#endif
     visit_draw_indices(type,indices,count,[&](int i,unsigned id){
-        auto&v=op.vertices[i];v.p[1]=v.p[2]=0;v.p[3]=1;read_array(pos,id,v.p,false);
-        memcpy(v.c,constant_color,sizeof(v.c));if(color.enabled){v.c[3]=1;read_array(color,id,v.c,true);}
-        memcpy(v.n,constant_normal,sizeof(v.n));if(normal.enabled)read_array(normal,id,v.n,false);
-        for(int j=0;j<4;j++){memcpy(v.uv[j],constant_uv[j],sizeof(v.uv[j]));if(uv[j].enabled)read_array(uv[j],id,v.uv[j],false);}
+        auto&v=op.vertices[i];v.p[1]=v.p[2]=0;v.p[3]=1;unsigned bad=read_array(pos,id,v.p,false);
+        // Only the fourth value: a program that places the vertex by the other three still draws it.
+        if(bad==8){v.p[3]=1;other="position's fourth value";bad=0;}
+#ifdef GEO_QA_FULL
+        if(spoil&&i%97==5){demand(spoil!=2,"nonfinite vertex data");bad=1;v.p[0]=0;}
+#endif
+        if(bad)spoiled.push_back(i);
+        memcpy(v.c,constant_color,sizeof(v.c));if(color.enabled){v.c[3]=1;if(read_array(color,id,v.c,true))other="colour";}
+        memcpy(v.n,constant_normal,sizeof(v.n));if(normal.enabled&&read_array(normal,id,v.n,false))other="normal";
+        for(int j=0;j<4;j++){memcpy(v.uv[j],constant_uv[j],sizeof(v.uv[j]));if(uv[j].enabled&&read_array(uv[j],id,v.uv[j],false))other="texture coordinate";}
     });
+    for(const int i:spoiled)drop_piece(op.vertices,count,i,op.mode);
+    if(!spoiled.empty())report_nonfinite("position",op.mode,count);
+    if(other)report_nonfinite(other,op.mode,count);
 }
 static void recognize_native_field_target(const Op&);
 static bool field_draw_is_native(GLuint target){

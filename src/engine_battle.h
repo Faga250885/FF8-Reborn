@@ -510,9 +510,23 @@ static bool blending=false;
 // Where in the frame being captured the engine's own pass began and ended.
 static size_t draw_begin=0,draw_end=0;
 static void (__cdecl *draw_original)(void*);
+#ifdef GEO_QA_FULL
+static bool qa_ignore_stack(){static const bool on=GetFileAttributesA("FF8_geometry_writecopy_test.enabled")!=INVALID_FILE_ATTRIBUTES;return on;}
+#endif
 static void __cdecl draw(void* cpu){
     if(battle_stage<2){draw_original(cpu);return;}
     const uint32_t entry=reg(cpu,0x2c),list=rd32(entry+4);
+    // The engine is called below with arguments left on its stack. If they cannot be written there,
+    // the tick is drawn once, as the game does.
+    if(!native_pose::writable_guest(entry-0x120,4)||!native_pose::writable_guest(entry-0x100,4)){
+#ifdef GEO_QA_FULL
+        if(!qa_ignore_stack())
+#endif
+        {
+        static bool told=false;if(!told){told=true;log("engine battle: the engine's stack cannot be written, battles keep the game's own frames\n");}
+        draw_original(cpu);return;
+        }
+    }
     Generation& built=current();see_camera(built);
     built.frame=rd32(frame_at);built.prim_end=rd32(prim_at);built.prim_limit=rd32(prim_limit_at);
     Generation* g=nullptr;const Generation* p=nullptr;
