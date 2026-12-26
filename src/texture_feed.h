@@ -6,13 +6,19 @@
 #include <string_view>
 #include <vector>
 
-// The optional pack of sharper textures is four files next to the game. A release publishes
+// The optional pack of sharper textures is six files next to the game: four for the 3D (the first pack) and
+// two for the pre-rendered backgrounds of the fields. A release publishes
 // them cut into pieces of one size, named <file>.<three digits>. The list on the main branch
 // gives each file's size and the SHA-256 of every piece, file after file. Its release tag
 // follows from the pack's number, so the list cannot point anywhere else.
 namespace texture_feed {
-constexpr const char* names[]={"FF8_texhd.idx","FF8_texhd.dat","FF8_texhd_parts.idx","FF8_texhd_parts.dat"};
-constexpr unsigned file_count=4;
+constexpr const char* names[]={"FF8_texhd.idx","FF8_texhd.dat","FF8_texhd_parts.idx","FF8_texhd_parts.dat","FF8_texbg.idx","FF8_texbg.dat"};
+constexpr unsigned file_count=6;
+// The files a pack had before the backgrounds: a game folder that holds them has a pack, perhaps an older one.
+constexpr unsigned base_count=4;
+// The list of six files has its own name and its own first line: a mod that knows four files goes on reading
+// the list it understands (updates/textures.txt), which stays at the last pack of four.
+constexpr const char* list_title="FF8-Reborn-textures-2";
 constexpr uint64_t min_piece=1u<<20,max_piece=64u<<20,max_file=8ull<<30;
 constexpr unsigned max_pieces=999;
 
@@ -64,7 +70,7 @@ inline bool hash(std::string_view value){
 inline bool parse(std::string_view text,Pack& pack){
     if(text.empty()||text.size()>128*1024)return false;
     Pack read;std::string_view item;
-    if(!line(text,item)||item!="FF8-Reborn-textures-1"||!line(text,item)||!number(item,read.number)||!read.number||
+    if(!line(text,item)||item!=list_title||!line(text,item)||!number(item,read.number)||!read.number||
        !line(text,item)||!number(item,read.piece)||read.piece<min_piece||read.piece>max_piece)return false;
     for(unsigned i=0;i<file_count;++i){
         const std::string_view name=names[i];

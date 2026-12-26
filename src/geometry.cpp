@@ -737,6 +737,8 @@ static void invalidate_texture(GLenum target){
 // else is in the game's video memory.
 static bool native_texture_filter(GLuint program);
 static GLint tracked_program();
+static int current_field_id();      // the field the game is in, or -1 (defined with the engine's layout)
+static bool current_scene_is_field();
 namespace texture_dump {
 static int game_mode_now();
 static int state=-1;static unsigned written=0;static unsigned long long bytes_written=0;
@@ -1104,19 +1106,22 @@ static GLuint hd_tile(uint32_t data){
 }
 static void forget_part(GLint id);static void forget_parts();
 static void hd_sync();
+#include "field_backgrounds.h"
 static void forget(GLint id){
+    if(!bg::canvases.empty())bg::canvas_forget(id);
     forget_part(id);hd_deleted+=unsigned(hd_targets.erase(id));hd_known.erase(id);
     if(!hd_pairs.empty())hd_pairs.erase(id);
     if(!hd_last.empty())hd_last.erase(id);
 }
-static void context_lost(){hd_cache.clear();hd_direct.clear();hd_tiles.clear();hd_flip=-1;hd_targets.clear();hd_known.clear();hd_pairs.clear();hd_last.clear();hd_filter_program=0;forget_parts();}
+static void context_lost(){hd_cache.clear();hd_direct.clear();hd_tiles.clear();hd_flip=-1;hd_targets.clear();hd_known.clear();hd_pairs.clear();hd_last.clear();hd_filter_program=0;forget_parts();bg::context_lost();}
 static void uploaded(GLenum target,GLint level,GLsizei w,GLsizei h,GLenum format,GLenum type,const void* data){
     hd_sync();
     if(target==GL_TEXTURE_2D&&!level&&hd_pack_installed.load(std::memory_order_relaxed)){
         GLint written=0,buffer=0,length=0,aligned=4,rows=0,pixels=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&written);
         glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&buffer);glGetIntegerv(GL_UNPACK_ROW_LENGTH,&length);glGetIntegerv(GL_UNPACK_ALIGNMENT,&aligned);
         glGetIntegerv(GL_UNPACK_SKIP_ROWS,&rows);glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&pixels);
-        if(w!=256||h!=256||format!=0x80E1||type!=GL_UNSIGNED_BYTE||!data||buffer||rows||pixels)hd_last.erase(written);
+        bg::touched(written);
+        if(w!=256||h!=256||format!=0x80E1||type!=GL_UNSIGNED_BYTE||!data||buffer||rows||pixels){hd_last.erase(written);if(!bg::known.empty())bg::known.erase(written);}
         else{
             HdBytes& kept=hd_last[written];if(!kept||kept.use_count()>1)kept=std::make_shared<std::vector<BYTE>>(256*256*4);
             const size_t each=(size_t(length?length:w)*4+aligned-1)/aligned*aligned;
@@ -1149,7 +1154,7 @@ static void uploaded(GLenum target,GLint level,GLsizei w,GLsizei h,GLenum format
 // A part written over a page: what it holds is no longer known, the filter pass reads it back.
 static void changed(){
     if(hd_state<=0&&hd_last.empty())return;
-    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);hd_known.erase(id);
+    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);hd_known.erase(id);bg::touched(id);
     if(!hd_last.empty())hd_last.erase(id);
     const auto target=hd_targets.find(id);if(target!=hd_targets.end())target->second.content=0;
 }
@@ -1364,14 +1369,19 @@ struct DirectPage{
     // leave: the draw is the world map's full-screen map and the mod's own painting of it takes its place.
     explicit DirectPage(bool leave){
         hd_sync();
-        if(leave||hd_state<=0||hd_known.empty())return;
+        if(leave||hd_state<=0||(hd_known.empty()&&!(bg::field&&bg::active)))return;
         // What is bound first: nearly every draw samples something that is not a page, and stops here.
         const GLint bound=active_binding();if(bound<=0)return;
         const auto known=hd_known.find(bound);
-        if(known==hd_known.end()||!known->second||known->second->few||known->second->pasted<HD_FEWEST)return;
+        const bool pack=known!=hd_known.end()&&known->second&&!known->second->few&&known->second->pasted>=HD_FEWEST;
+        const bool background=bg::field&&bg::active&&(bg::known.count(bound)||hd_last.count(bound));
+        if(!pack&&!background)return;
         const GLint program=tracked_program();if(!program||native_texture_filter(program))return;
         if(tracked_active_texture()!=GL_TEXTURE0)return;
         source=bound;
+        // A page of the field's background has its own sharp copy, with the colours the game has in it now.
+        if(background&&bg::page(bound)){on=true;return;}
+        if(!pack){source=0;return;}
         if(hd_direct_page(known->second))on=true;else glBindTexture(GL_TEXTURE_2D,source);
     }
     ~DirectPage(){if(on)glBindTexture(GL_TEXTURE_2D,source);}
@@ -1458,6 +1468,7 @@ static void hd_sync(){
     hd_tiles.clear();
     for(const auto& kept:hd_direct){hd_stale(kept.second.texture);real_delete_textures(1,&kept.second.texture);}
     hd_direct.clear();
+    bg::release();
     hd_state=-1;hd_parts_state=-1;hd_redo=true;
     log(display_settings.hd_textures&&hd_pack_installed.load()?"texture hd: on\n":"texture hd: off\n");
 }
@@ -1697,6 +1708,7 @@ static void hd_again_parts(){
 // Once a frame, at its end: the switch is taken up even while the game uploads nothing.
 static void frame_end(){
     hd_sync();
+    bg::frame();
     if(!hd_redo)return;
     GLint pbo=0,pack=0;glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);
     if(pbo||pack)return;                                    // tried again at the next frame's end
@@ -2694,6 +2706,7 @@ static void APIENTRY draw_hook(GLenum mode,GLsizei count,GLenum type,const void*
     // Not for the full-screen map of the world map while the mod's own painting of it is on: that draw samples
     // the same page as the globe, and the painting is put in the place of the game's page, told by its size.
     texture_dump::DirectPage direct_page(mode==GL_TRIANGLES&&count==6&&enabled&&display_settings.atlas&&current.mode==2&&native_atlas_possible());
+    texture_dump::bg::CanvasScale canvas_scale;
     if(native_deck_frame()){
         if(enabled&&display_settings.atlas&&draw_native_atlas(mode,count,type,indices))return;
         {texture_dump::FilterPass filter_pass;if(!filter_pass.skip){real_draw(mode,count,type,indices);filter_pass.finish([&]{real_draw(mode,count,type,indices);});}}return;
@@ -2714,6 +2727,7 @@ static void APIENTRY draw_hook(GLenum mode,GLsizei count,GLenum type,const void*
     service_at(1);
 }
 static void APIENTRY clear_hook(GLbitfield mask){
+    texture_dump::bg::CanvasScale canvas_scale;
     if(native_deck_frame()||(deck_renderer&&direct_world_frame())){real_clear(mask);return;}
     try{Op op;op.clear=mask;if(capture_start(&op))building.ops.push_back(std::move(op));}
     catch(const std::exception&e){fail_frame(e.what());}real_clear(mask);service_at(2);
@@ -2811,6 +2825,8 @@ static void initialize_capture_observers(){
     log(observed);
 }
 #include "infirmary/presentation.h"
+static int current_field_id(){return infirmary::field_id();}
+static bool current_scene_is_field(){return current.mode==1;}
 #include "field_blur.h"
 static void recognize_native_field_target(const Op& op){
 #ifndef GEO_AUTOTEST
