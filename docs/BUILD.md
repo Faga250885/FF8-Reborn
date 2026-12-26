@@ -20,7 +20,7 @@ Other diagnostic markers, each read once when the game starts: `FF8_geometry_nof
 
 ## Publish an in-game update
 
-1. Set the channel's release tag and increase its build number in `src/update_version.h`. Windows uses stable tags such as `v1.7.0`. Steam Deck uses tags such as `v1.7.0-deck.1`. Each channel compares its own build numbers.
+1. Set the channel's release tag and increase its build number in `src/update_version.h`. Windows uses stable tags such as `v1.7.1`. Steam Deck uses tags such as `v1.7.1-deck.1`. Each channel compares its own build numbers.
 2. Run the build script. It creates the regular installers, a renderer for each channel and two small feeds in `dist/updates/`.
 3. Upload the installer and the matching `FF8-Reborn-windows.dll` or `FF8-Reborn-deck.dll` to the release for that exact tag. Keep published assets immutable. Verify their SHA-256 digests against the build.
 4. After the assets are downloadable, copy the matching `windows.txt` or `deck.txt` from `dist/updates/` into `updates/` and publish it on `main`.

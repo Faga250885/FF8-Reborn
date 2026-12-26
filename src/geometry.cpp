@@ -91,6 +91,8 @@ struct DisplaySettings {
     bool wide=true,atlas=true,field_sides=true;
     // The pack of sharper textures, where it is next to the game.
     bool hd_textures=true;
+    // The sharp backgrounds of the fields, from the same pack, on a switch of their own.
+    bool hd_backgrounds=true;
     RetroSettings retro;
     void select_fps(int setting){
         fps_setting=setting?60:0;
@@ -120,6 +122,7 @@ void DisplaySettings::load(const wchar_t* path){
     atlas=GetPrivateProfileIntW(L"Display",L"Atlas",1,path)!=0;
     field_sides=GetPrivateProfileIntW(L"Display",L"FieldSides",1,path)!=0;
     hd_textures=GetPrivateProfileIntW(L"Display",L"HDTextures",1,path)!=0;
+    hd_backgrounds=GetPrivateProfileIntW(L"Display",L"HDBackgrounds",1,path)!=0;
     fps_counter=std::clamp(int(GetPrivateProfileIntW(L"Display",L"FPSCounter",0,path)),0,3);
     const int scale=std::clamp(int(GetPrivateProfileIntW(L"Menu",L"ScalePercent",100,path)),min_menu_scale,max_menu_scale);
     menu_scale=((scale+menu_scale_step/2)/menu_scale_step)*menu_scale_step;
@@ -1369,12 +1372,13 @@ struct DirectPage{
     // leave: the draw is the world map's full-screen map and the mod's own painting of it takes its place.
     explicit DirectPage(bool leave){
         hd_sync();
-        if(leave||hd_state<=0||(hd_known.empty()&&!(bg::field&&bg::active)))return;
+        const bool backgrounds=bg::field&&bg::active&&bg::on();
+        if(leave||(hd_state<=0&&!backgrounds)||(hd_known.empty()&&!backgrounds))return;
         // What is bound first: nearly every draw samples something that is not a page, and stops here.
         const GLint bound=active_binding();if(bound<=0)return;
         const auto known=hd_known.find(bound);
-        const bool pack=known!=hd_known.end()&&known->second&&!known->second->few&&known->second->pasted>=HD_FEWEST;
-        const bool background=bg::field&&bg::active&&(bg::known.count(bound)||hd_last.count(bound));
+        const bool pack=hd_state>0&&known!=hd_known.end()&&known->second&&!known->second->few&&known->second->pasted>=HD_FEWEST;
+        const bool background=backgrounds&&(bg::known.count(bound)||hd_last.count(bound));
         if(!pack&&!background)return;
         const GLint program=tracked_program();if(!program||native_texture_filter(program))return;
         if(tracked_active_texture()!=GL_TEXTURE0)return;
