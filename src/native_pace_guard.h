@@ -68,6 +68,9 @@ struct NativePaceGuard {
             // A heavily delayed engine delivers few ticks. Extend the window
             // instead of discarding it so a 5 Hz scene is still recognized.
             if(span<2.||(ticks<10&&span<6.))return Event::none;
+            // Between scenes (the change to a battle, a menu, a loading screen) nothing is judged
+            // and no setting is changed: what was counted belongs to the scene that just ended.
+            if(!gameplay(mode)){reset_window(time);return Event::none;}
             const bool slow=ticks>=10&&late*10>=ticks*6;
             late_share=ticks?double(late)/ticks:0;
             measured_ticks=ticks;measured_average=ticks?interval_sum/ticks:0;
