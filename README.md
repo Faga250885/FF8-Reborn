@@ -18,9 +18,11 @@ If F8 is unavailable in an older build when playing in Japanese, run the current
 
 ## Gameplay video
 
-[![FF8 Reborn gameplay showcase](docs/images/gameplay-showcase.jpg)](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.34/FF8-Reborn-LinkedIn-English-v2.mp4)
+The original game, then the mod, then both side by side: the engine at 60 FPS, HD textures, widescreen, the live menu and the HD backgrounds.
 
-[Download the gameplay video (MP4, 1080p, 1:28)](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.34/FF8-Reborn-LinkedIn-English-v2.mp4)
+[![FF8 Reborn 1.7.1: the original game next to the mod on the world map](docs/images/video-1.7.1.jpg)](https://youtu.be/-xoelaHA7Yk)
+
+[Watch on YouTube](https://youtu.be/-xoelaHA7Yk) · [Download the video (MP4, 1080p at 60 FPS, 3:12)](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.1/FF8-Reborn-video.mp4)
 
 ## The in-game menu
 

@@ -18,9 +18,11 @@ Si F8 no abre al jugar en japonés con una versión anterior, ejecuta el instala
 
 ## Video del mod en acción
 
-[![Demostración de FF8 Reborn](docs/images/gameplay-showcase.jpg)](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.34/FF8-Reborn-LinkedIn-English-v2.mp4)
+El juego original, luego el mod y luego los dos lado a lado: el motor a 60 FPS, las texturas HD, la pantalla ancha, el menú en vivo y los fondos HD.
 
-[Descargar el video de muestra (MP4, 1080p, 1:28, en inglés)](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.4.34/FF8-Reborn-LinkedIn-English-v2.mp4)
+[![FF8 Reborn 1.7.1: el juego original junto al mod en el mapamundi](docs/images/video-1.7.1.jpg)](https://youtu.be/-xoelaHA7Yk)
+
+[Ver en YouTube](https://youtu.be/-xoelaHA7Yk) · [Descargar el video (MP4, 1080p a 60 FPS, 3:12, en inglés)](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.1/FF8-Reborn-video.mp4)
 
 ## El menú durante la partida
 
