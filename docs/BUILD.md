@@ -20,7 +20,7 @@ Other diagnostic markers, each read once when the game starts: `FF8_geometry_nof
 
 ## Publish an in-game update
 
-1. Set the channel's release tag and increase its build number in `src/update_version.h`. Windows uses stable tags such as `v1.6.2`. Steam Deck uses tags such as `v1.6.2-deck.1`. Each channel compares its own build numbers.
+1. Set the channel's release tag and increase its build number in `src/update_version.h`. Windows uses stable tags such as `v1.7.0`. Steam Deck uses tags such as `v1.7.0-deck.1`. Each channel compares its own build numbers.
 2. Run the build script. It creates the regular installers, a renderer for each channel and two small feeds in `dist/updates/`.
 3. Upload the installer and the matching `FF8-Reborn-windows.dll` or `FF8-Reborn-deck.dll` to the release for that exact tag. Keep published assets immutable. Verify their SHA-256 digests against the build.
 4. After the assets are downloadable, copy the matching `windows.txt` or `deck.txt` from `dist/updates/` into `updates/` and publish it on `main`.
@@ -32,10 +32,10 @@ Starting with Windows 1.4.2 and Steam Deck 1.4.0-deck.8, the renderer reads the 
 
 The optional textures are not part of the installer. The menu row **Display → HD textures** downloads them from a release of their own, so a new mod version does not make anyone download them again.
 
-1. Build the four pack files (`FF8_texhd.idx`, `FF8_texhd.dat`, `FF8_texhd_parts.idx`, `FF8_texhd_parts.dat`) and put them in one folder.
+1. Build the six pack files (`FF8_texhd.idx`, `FF8_texhd.dat`, `FF8_texhd_parts.idx`, `FF8_texhd_parts.dat`, `FF8_texbg.idx`, `FF8_texbg.dat`) and put them in one folder.
 2. Run `installer/prepare-textures.ps1 -Source <folder> -Number <n>`. It cuts the files into 32 MiB pieces in `dist/textures-<n>/` and writes the list `dist/updates/textures.txt`: the pack number, the piece size, each file's size and the SHA-256 of every piece.
 3. Create the release `textures-<n>` and upload every piece to it. Keep published pieces immutable: a changed pack gets the next number and a new release. From 1.6.1 on, a game that already has an older pack shows **Download update** on the row; it copies the pieces whose SHA-256 its files already hold and downloads only the others, and keeps using the old pack until the new one is whole.
-4. After the pieces are downloadable, copy `dist/updates/textures.txt` to `updates/textures.txt` and publish it on `main`. The mod reads it from `raw.githubusercontent.com` and the pieces from the release named in it.
+4. After the pieces are downloadable, copy `dist/updates/textures2.txt` to `updates/textures2.txt` and publish it on `main`. The mod reads it from `raw.githubusercontent.com` and the pieces from the release named in it.
 
 The download keeps its place in `FF8_texhd.download` next to the game and the unfinished files in `*.part`. When the last piece is verified the files take their final names and `FF8_texhd.txt` records the installed pack number. `[Display] HDTextures=0` in `FF8-Horizonte.ini` turns the installed pack off. Uninstalling the mod removes all of these files.
 

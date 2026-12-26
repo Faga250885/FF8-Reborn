@@ -60,7 +60,7 @@ static void on_read(){
     if(!pause_in.empty()&&requested.back()==pause_in&&position){pause_in.clear();texture_pack::action();}
 }
 
-static const std::wstring list_path=L"/Faga250885/FF8-Reborn/main/updates/textures.txt";
+static const std::wstring list_path=L"/Faga250885/FF8-Reborn/main/updates/textures2.txt";
 static std::wstring release=L"/Faga250885/FF8-Reborn/releases/download/textures-7/";
 static unsigned pack_number=7;
 static std::vector<unsigned char> content[texture_feed::file_count];
@@ -68,12 +68,12 @@ static std::wstring asset(unsigned file,unsigned index){
     wchar_t digits[8];swprintf(digits,std::size(digits),L".%03u",index);
     return release+texture_pack::wide(texture_feed::names[file])+digits;
 }
-// A pack of seven pieces of one mebibyte: one, three, one and two of them.
+// A pack of nine pieces of one mebibyte: one, three, one and two of them, and one for each file of the backgrounds.
 static void publish(unsigned char seed){
     served.clear();
-    const size_t piece=1u<<20,sizes[]={100,2*piece+piece/2,10,piece+1};
+    const size_t piece=1u<<20,sizes[]={100,2*piece+piece/2,10,piece+1,7,9};
     release=L"/Faga250885/FF8-Reborn/releases/download/textures-"+std::to_wstring(pack_number)+L"/";
-    std::string list="FF8-Reborn-textures-1\n"+std::to_string(pack_number)+"\n1048576\n",hashes;
+    std::string list=std::string(texture_feed::list_title)+"\n"+std::to_string(pack_number)+"\n1048576\n",hashes;
     for(unsigned file=0;file<texture_feed::file_count;++file){
         content[file].resize(sizes[file]);
         for(size_t i=0;i<sizes[file];++i)content[file][i]=static_cast<unsigned char>(seed+file*31+i*7+(i>>9));
@@ -139,13 +139,13 @@ int main(){
     clean();
     texture_pack::attempt();
     unsigned received=0,total=0;texture_pack::progress(received,total);
-    demand(texture_pack::status()==texture_absent&&total==(100+2621440+10+1048577)/1024&&requested.size()==1,"size of the pack");
+    demand(texture_pack::status()==texture_absent&&total==(100+2621440+10+1048577+7+9)/1024&&requested.size()==1,"size of the pack");
     demand(!exists(texture_pack::record_path())&&!exists(texture_pack::file(0,true)),"asking the size writes nothing");
 
     // A whole download.
     clean();press();
     complete("whole download");
-    demand(requested.size()==8,"the list and seven pieces");
+    demand(requested.size()==10,"the list and nine pieces");
     texture_pack::progress(received,total);demand(received==total,"all of it received");
 
     // Paused inside the second piece of the large file, then resumed: the finished pieces stay.
@@ -157,12 +157,12 @@ int main(){
     texture_pack::progress(received,total);demand(received==(100+1048576)/1024,"progress of the pause");
     requested.clear();press();
     complete("resumed download");
-    demand(requested.size()==6&&requested[1]==asset(1,1),"resumed at the piece it stopped in");
+    demand(requested.size()==8&&requested[1]==asset(1,1),"resumed at the piece it stopped in");
 
     // One damaged piece is fetched again.
     clean();damage_once=asset(3,0);press();
     complete("damaged piece");
-    demand(requested.size()==9,"one piece twice");
+    demand(requested.size()==11,"one piece twice");
 
     // A piece that stays damaged ends in an error after three tries, and a later press goes on.
     clean();damage_always=asset(1,2);press();
@@ -173,14 +173,14 @@ int main(){
     demand(!wcscmp(why,L"Couldn't download the HD textures. Try again."),"reason shown");
     damage_always.clear();requested.clear();press();
     complete("download after an error");
-    demand(requested.size()==5,"only what was missing");
+    demand(requested.size()==7,"only what was missing");
 
     // The list changed between two sessions: nothing of the old download is used.
     clean();pause_in=asset(1,2);press();
     demand(texture_pack::status()==texture_paused,"paused before the change");
     publish(9);requested.clear();press();
     complete("download from a new list");
-    demand(requested.size()==8,"started over");
+    demand(requested.size()==10,"started over");
 
     // No room on the disk: refused before anything is written.
     clean();free_space=1u<<20;press();
@@ -189,7 +189,7 @@ int main(){
     demand(!wcscmp(why,L"Not enough free disk space for the download."),"reason of the refusal");
 
     // A list this version does not understand.
-    clean();served[list_path][20]='2';press();
+    clean();served[list_path][20]='9';press();
     demand(texture_pack::status()==texture_error,"unknown list");
     // No list at all, asked by the player and asked only for the size.
     clean();served.erase(list_path);press();
