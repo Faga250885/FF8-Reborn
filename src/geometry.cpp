@@ -39,6 +39,12 @@ static constexpr bool deck_renderer=true;
 #else
 static constexpr bool deck_renderer=false;
 #endif
+// The build for the Steam Deck itself: Windows uses the same renderer.
+#ifdef GEO_STEAM_DECK
+static constexpr bool steam_deck=true;
+#else
+static constexpr bool steam_deck=false;
+#endif
 #define API_LIST(X) \
  X(PFNGLACTIVETEXTUREPROC,ActiveTexture) X(PFNGLCLIENTACTIVETEXTUREPROC,ClientActiveTexture) \
  X(PFNGLUSEPROGRAMPROC,UseProgram) X(PFNGLGETPROGRAMIVPROC,GetProgramiv) \
@@ -70,17 +76,18 @@ static bool loaded=false,inside=false,enabled=true,can_present=false,accessibili
 struct DisplaySettings {
     // Stored by earlier versions for "follow the display".
     static constexpr int auto_fps=-1;
-    static constexpr int frame_rates[]={0,60};
+    static constexpr int frame_rates[]={0,30,60};
     static constexpr int frame_rate_count=int(std::size(frame_rates));
-    // fps_setting is the menu's choice: 0 (the game's own cadence) or 60. With 60 the engine
-    // itself runs at 60 (engine_rate.h) and fps stays 0: no frame is made up in between. Only
-    // where the engine route does not exist (the Japanese build) does fps carry the 60, and the
-    // older in-between frames stand in.
+    // fps_setting is the menu's choice: 0 (the game's own cadence), 30 or 60. The engine itself
+    // runs at that rate (engine_rate.h) and fps stays 0: no frame is made up in between. At 30
+    // only battles change, which the game draws 15 times a second. Only where the engine route
+    // does not exist (the Japanese build) does fps carry the choice, and the older in-between
+    // frames stand in.
     int fps=0;
     int fps_setting=60;
     bool engine=false;
     bool engine_ready=false;
-    void (*engine_select)(bool)=nullptr;
+    void (*engine_select)(int)=nullptr;
     int monitor_target=60;
     int fps_counter=0;
     static constexpr int min_menu_scale=70, max_menu_scale=150, menu_scale_step=10;
@@ -89,16 +96,24 @@ struct DisplaySettings {
     std::atomic<int> previous_filter_shortcut{controller_bindings::previous};
     std::atomic<int> next_filter_shortcut{controller_bindings::next};
     bool wide=true,atlas=true,field_sides=true;
+    // With the wide picture, whether each kind of menu takes its width too or stays in the
+    // middle as the game lays it out: the panels of a battle, and every other one (the main menu
+    // and its pages, shops, results, title, saves, the small map of the world).
+    bool wide_battle_menus=true,wide_menus=true;
     // The pack of sharper textures, where it is next to the game.
     bool hd_textures=true;
     // The sharp backgrounds of the fields, from the same pack, on a switch of their own.
     bool hd_backgrounds=true;
     RetroSettings retro;
+    // Earlier versions also stored 90, 120 or -1 (follow the display).
+    static constexpr int known_rate(int setting){return !setting||setting==30?setting:60;}
+    // 60 is still experimental on the Steam Deck.
+    static constexpr int default_fps=steam_deck?30:60;
     void select_fps(int setting){
-        fps_setting=setting?60:0;
+        fps_setting=known_rate(setting);
         engine=fps_setting&&engine_ready;
-        fps=fps_setting&&!engine_ready?60:0;
-        if(engine_select)engine_select(engine);
+        fps=engine_ready?0:fps_setting;
+        if(engine_select)engine_select(engine?fps_setting:0);
     }
     void monitor_refresh(unsigned hz){monitor_target=hz>=119?120:hz>=89?90:hz>=59||hz<=1?60:30;}
     void load(const wchar_t* path);
@@ -113,12 +128,12 @@ static bool deck_recovery_scene(int mode){
 static std::wstring retro_ini_path;
 #include "retro_panel.h"
 void DisplaySettings::load(const wchar_t* path){
-    // Earlier versions stored 30, 90, 120 or -1 (follow the display); all of them asked for more
-    // than the game's own cadence.
-    const int value=GetPrivateProfileIntW(L"Display",L"FPS",60,path);
-    select_fps(value?60:0);
-    if(value&&value!=60)retro_panel::persist(path,retro,0,-1,retro_panel::FPS,60);
+    const int value=GetPrivateProfileIntW(L"Display",L"FPS",default_fps,path);
+    select_fps(value);
+    if(value!=fps_setting)retro_panel::persist(path,retro,0,-1,retro_panel::FPS,fps_setting);
     wide=GetPrivateProfileIntW(L"Display",L"Wide",1,path)!=0;
+    wide_battle_menus=GetPrivateProfileIntW(L"Display",L"WideBattleMenus",1,path)!=0;
+    wide_menus=GetPrivateProfileIntW(L"Display",L"WideMenus",1,path)!=0;
     atlas=GetPrivateProfileIntW(L"Display",L"Atlas",1,path)!=0;
     field_sides=GetPrivateProfileIntW(L"Display",L"FieldSides",1,path)!=0;
     hd_textures=GetPrivateProfileIntW(L"Display",L"HDTextures",1,path)!=0;
@@ -4602,13 +4617,14 @@ static void pace_check(double time,double interval,bool idle){
     if(event==NativePaceGuard::Event::probe){
         const int fps_setting=display_settings.fps_setting;const bool wide=display_settings.wide;
         // The engine's 60 goes first: the widescreen picture stays if that was the whole cost.
-        pace_take(display_settings.engine?1:2);pace_guard.fast=false;
+        // At 30 that is only a battle: fields and the world map already run at the game's own rate.
+        pace_take(display_settings.engine&&(fps_setting==60||mode==3)?1:2);pace_guard.fast=false;
         snprintf(line,sizeof(line),"native pace guard: %.0f%% of engine ticks late (%u ticks, mean %.1f ms, mode %d, FPS setting %d, wide %d); testing %s\n",
                  100*pace_guard.late_share,pace_guard.measured_ticks,1000*pace_guard.measured_average,mode,fps_setting,wide,pace_level>=2?"original presentation":"the game's own frame rate");
     }else if(event==NativePaceGuard::Event::suspend){
         if(NativePaceGuard::gameplay(pace_guard.probe_mode))pace_scene_level[pace_guard.probe_mode]=pace_level;
         snprintf(line,sizeof(line),pace_level>=2?"native pace guard: engine on time without mod work (%.0f%% late); original FPS and 4:3 kept in this kind of scene, F8 selects again\n":
-                 "native pace guard: engine on time at its own frame rate (%.0f%% late); 60 FPS is left off in this kind of scene, F8 selects again\n",
+                 "native pace guard: engine on time at its own frame rate (%.0f%% late); it is kept in this kind of scene, F8 selects again\n",
                  100*pace_guard.late_share);
     }else if(pace_level==1&&!deck_renderer&&pace_guard.late_share>=.5&&(display_settings.wide||display_settings.atlas)){
         // Still late at the game's own frame rate: the rest of the mod's work is measured next.
@@ -5743,9 +5759,9 @@ static DWORD WINAPI initialize(void* module){
     FILE*f=fopen("FF8_geometry.log","a");if(f){
         fputs(deck_renderer?
 #ifdef GEO_STEAM_DECK
-            "FF8 Reborn Steam Deck - Original / 60 FPS with the game engine at 60, F8 opens live settings\n":
+            "FF8 Reborn Steam Deck - Original / 30 / 60 FPS from the game engine itself, F8 opens live settings\n":
 #else
-            "FF8 Reborn Windows, direct renderer - Original / 60 FPS with the game engine at 60, F8 opens live settings\n":
+            "FF8 Reborn Windows, direct renderer - Original / 30 / 60 FPS from the game engine itself, F8 opens live settings\n":
 #endif
             "FFVIII - indexed geometry, verified native source frames; F8 opens live settings\n",f);
         fclose(f);
@@ -5761,13 +5777,20 @@ static DWORD WINAPI initialize(void* module){
     }
     menu_locale::initialize(engine_layout==&engine_layouts[1]);
     retro_panel::report_action=bug_report::open;
-    SteamLicense license=steam_license();
-    for(int retry=0;license==SteamLicense::waiting&&retry<240;++retry){
-        Sleep(250);license=steam_license();
-    }
-    if(license!=SteamLicense::owned){
-        log("FF8 Reborn inactive: launch the Steam edition with the account that owns FINAL FANTASY VIII Remastered.\n");
-        return 0;
+    const GameStore store=game_store(reinterpret_cast<const BYTE*>(engine),*engine_layout);
+    if(store==GameStore::gog){
+        // GOG sells the game without DRM: there is no session to ask. Its steam_api.dll is an adapter
+        // for Galaxy and faults on the questions below, so they are never sent to it.
+        log("Game store: GOG\n");
+    } else {
+        SteamLicense license=steam_license();
+        for(int retry=0;license==SteamLicense::waiting&&retry<240;++retry){
+            Sleep(250);license=steam_license();
+        }
+        if(license!=SteamLicense::owned){
+            log("FF8 Reborn inactive: launch the Steam edition with the account that owns FINAL FANTASY VIII Remastered.\n");
+            return 0;
+        }
     }
 #ifdef GEO_NATIVE_CAPTURE
     mod_update::setup(static_cast<HMODULE>(module));
@@ -5781,7 +5804,7 @@ static DWORD WINAPI initialize(void* module){
         retro_ini_path+=L"FF8-Horizonte.ini";
         display_settings.load(retro_ini_path.c_str());
     }
-    char config[160];snprintf(config,sizeof(config),"Horizonte: FPS=%d Wide=%d Atlas=%d FieldSides=%d\n",display_settings.fps,display_settings.wide,display_settings.atlas,display_settings.field_sides);log(config);
+    char config[160];snprintf(config,sizeof(config),"Horizonte: FPS=%d Wide=%d BattleMenus=%d Menus=%d Atlas=%d FieldSides=%d\n",display_settings.fps_setting,display_settings.wide,display_settings.wide_battle_menus,display_settings.wide_menus,display_settings.atlas,display_settings.field_sides);log(config);
     if(display_settings.retro.active())log(display_settings.retro.mode==2?"Retro CRT filter enabled\n":"Retro pixel filter enabled\n");
 
     diagnostic_trace=GetFileAttributesA("FF8_geometry_trace.enabled")!=INVALID_FILE_ATTRIBUTES;
