@@ -6,7 +6,7 @@ static bool open=false,dirty=false,failed=false;
 enum class CloseChoice { Save, Discard, KeepEditing };
 static bool confirm_close=false;
 static CloseChoice close_choice=CloseChoice::KeepEditing;
-enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, Textures, RowCount };
+enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, Textures, Backgrounds, RowCount };
 enum class Section { Display, ScreenFilter, MenuSettings };
 static constexpr Section sections[]={Section::Display,Section::ScreenFilter,Section::MenuSettings};
 static Section page=Section::Display;
@@ -85,7 +85,7 @@ static int preset(const RetroSettings& s) {
     }
     return s.mode==1?profile_count:profile_count+1;
 }
-static constexpr Row display_order[]={Aspect,FPS,Map,Sides,Counter,Textures,ReportBug,ModUpdate,InstalledVersion};
+static constexpr Row display_order[]={Aspect,FPS,Map,Sides,Counter,Textures,Backgrounds,ReportBug,ModUpdate,InstalledVersion};
 static constexpr Row filter_order[]={Profile,Lines,Pixels,Edges,Dither,MotionBlur,Scan,Mask,Glow,TVSimulation,TVScreen,PhosphorStrength,PhosphorSharpness,Restore,SaveCustom};
 static constexpr Row menu_order[]={MenuSize,MenuShortcut,PreviousFilterShortcut,NextFilterShortcut};
 static_assert(std::size(display_order)+std::size(filter_order)+std::size(menu_order)==RowCount,"every available setting must be reachable");
@@ -287,8 +287,8 @@ static bool save_file(const wchar_t* path,const RetroSettings& value,int selecte
         if(ok)ok=number(temp,L"Menu",L"ScalePercent",display_value);
     }else if(display_row>=MenuShortcut&&display_row<=NextFilterShortcut){
         if(ok)ok=number(temp,L"Menu",shortcuts[display_row-MenuShortcut].key,display_value);
-    }else if(display_row==Textures){
-        if(ok)ok=number(temp,L"Display",L"HDTextures",display_value);
+    }else if(display_row==Textures||display_row==Backgrounds){
+        if(ok)ok=number(temp,L"Display",display_row==Textures?L"HDTextures":L"HDBackgrounds",display_value);
     }else if(display_row>=0){
         static const wchar_t* const keys[]={L"Atlas",L"Wide",L"FPS",L"FieldSides",L"FPSCounter"};
         if(ok)ok=number(temp,L"Display",keys[display_row-Map],display_value);
@@ -429,6 +429,12 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
             const int value=!display_settings.hd_textures;
             if(persist(path,s,active_profile,-1,Textures,value)){display_settings.hd_textures=value!=0;hd_refresh.store(true);}
         }else if(activate&&texture_action)texture_action();
+        return;
+    }
+    if(row==Backgrounds){
+        // The backgrounds of the fields, on their own switch: they come with the same download.
+        const int value=!display_settings.hd_backgrounds;
+        if(persist(path,s,active_profile,-1,Backgrounds,value)){display_settings.hd_backgrounds=value!=0;hd_refresh.store(true);}
         return;
     }
     const int step=key==VK_LEFT?-1:1;
