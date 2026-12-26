@@ -16,6 +16,8 @@
 namespace engine_rate {
 static bool test=false,field=false;
 static int stage=0,world_stage=0,battle_stage=0,world_test=0;
+// The menu's choice: 0 (the game's own cadence), 30 or 60.
+static int rate=0;
 // Which loop ran the last tick, and the tick's place inside one original
 // tick: 0 is the tick the original game would have run.
 enum Loop {no_loop,field_loop,world_loop,battle_loop};
@@ -468,7 +470,7 @@ static void __cdecl battle_limiter(void* cpu){
         if(!battle::drew){
             // Nothing was drawn (a battle loading): the picture already shown fills the other frames.
             if(boosted())wait_frame(45.);
-            else{for(int k=0;k<3;++k){wait_frame(60.);repeat_idle_frame();}wait_frame(60.);}
+            else{const int frames=battle::most_frames();for(int k=1;k<frames;++k){wait_frame(15.*frames);repeat_idle_frame();}wait_frame(15.*frames);}
         }
         battle::drew=false;
         if(double* elapsed=(double*)native_pose::writable_guest(frame_ms,8))*elapsed=boosted()?1000./45:1000./15;
@@ -542,21 +544,23 @@ static bool install(){
     return true;
 }
 // The frame-rate option of the menu: 60 runs the engine itself at 60 in the field, on the world
-// map and in battle; Original leaves every loop to the game. A marker file
+// map and in battle; 30 leaves the field and the world map to the game, which runs them at 30
+// already, and shows each tick of a battle in two frames; Original leaves every loop to the game. A marker file
 // FF8_geometry_engine60.enabled ("stage world battle [test]") fixes the stages for testing.
 static bool fixed=false,stats=false;
-static bool chosen=false,lent=false;
-static void apply(){stage=chosen&&!lent?3:0;world_stage=chosen&&!lent?2:0;battle_stage=chosen?2:0;}
-static void select(bool on){
+static bool lent=false;
+static void apply(){const bool full=rate==60&&!lent;stage=full?3:0;world_stage=full?2:0;battle_stage=rate?2:0;}
+static void select(int fps){
     if(!test||fixed)return;
-    chosen=on;apply();
+    if(rate!=fps){rate=fps;battle::frames_per_tick=battle::most_frames();}
+    apply();
 }
 // The game's speed-up went on or off; true when that changed who paces fields and the world map.
 static bool lend(bool on){
     if(!test||fixed||lent==on)return false;
     lent=on;apply();
     log(on?"engine pace: the game's speed-up is on, its own limiter paces fields and the world map\n":"engine pace: the game's speed-up is off\n");
-    return chosen;
+    return rate==60;
 }
 static bool running(){return test&&stage>=3&&world_stage>=2&&battle_stage>=2;}
 static void load(){
