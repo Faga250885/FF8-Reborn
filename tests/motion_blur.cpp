@@ -101,8 +101,7 @@ int main(){
         assert(!rd::motion_history.previous_time&&!rd::motion_history.exposure);
         display_settings.retro.mode=2;routed(true);
         current.menu_edge=1;routed(false);
-        current.menu_edge=0;current.camera_cut=true;routed(false);
-        current.camera_cut=false;current.travel=Frame::Travel::fade;routed(false);
+        current.menu_edge=0;current.travel=Frame::Travel::fade;routed(false);
     }
     current={};current.mode=2;native_atlas_view=3;routed(false);
     current.mode=6;routed(false);

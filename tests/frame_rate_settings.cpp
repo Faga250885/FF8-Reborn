@@ -20,8 +20,7 @@ int main(){
         display_settings.load(path);
         const int setting=saved==-7?DisplaySettings::default_fps:!saved||saved==30?saved:60;
         assert(display_settings.fps_setting==setting);
-        // This test has no game: without the engine route the in-between frames stand in.
-        assert(!display_settings.engine&&display_settings.fps==setting);
+        assert(!display_settings.engine); // This test has no game.
         assert(stored_fps()==(saved==-7?-1:setting));
     }
 
@@ -32,28 +31,19 @@ int main(){
     static int selected=-1;
     display_settings.engine_select=[](int rate){selected=rate;};
     auto step=[&](UINT key,int setting){
-        can_present=true;selected=-1;
+        selected=-1;
         retro_panel::handle_key(key,path,display_settings.retro);
-        assert(!retro_panel::save_failed()&&!can_present);
+        assert(!retro_panel::save_failed());
         assert(display_settings.fps_setting==setting&&stored_fps()==setting);
-        if(display_settings.engine_ready){
-            // The engine runs at that rate itself: nothing is generated in between.
-            assert(display_settings.engine==(setting!=0)&&display_settings.fps==0&&selected==setting);
-        }else{
-            assert(!display_settings.engine&&display_settings.fps==setting&&selected==0);
-            if(setting)assert(output_period()==1./setting);
-        }
+        // The engine runs at that rate itself; on one the mod does not know, the choice waits.
+        assert(display_settings.engine==(display_settings.engine_ready&&setting));
+        assert(selected==(display_settings.engine_ready?setting:0));
     };
     for(const bool ready:{false,true}){
         display_settings.engine_ready=ready;
         step(VK_RIGHT,30);step(VK_RIGHT,60);step(VK_RIGHT,0);step(VK_LEFT,60);step(VK_LEFT,30);step(VK_LEFT,0);
     }
     step(VK_LEFT,60);
-    // The display's refresh rate no longer changes the choice.
-    for(const unsigned hz:{0u,50u,60u,90u,144u}){
-        display_settings.monitor_refresh(hz);
-        assert(display_settings.fps_setting==60&&display_settings.engine&&display_settings.fps==0);
-    }
     display_settings.load(path);
     assert(display_settings.fps_setting==60&&display_settings.engine);
     assert(!display_settings.wide&&GetPrivateProfileIntW(L"Retro",L"Selected",-1,path)==7);

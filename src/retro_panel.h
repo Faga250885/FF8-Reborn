@@ -445,7 +445,7 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
     }
     if(row==BattleMenus||row==GeneralMenus){
         bool& spread=row==BattleMenus?display_settings.wide_battle_menus:display_settings.wide_menus;
-        if(persist(path,s,active_profile,-1,row,!spread)){spread=!spread;can_present=false;}
+        if(persist(path,s,active_profile,-1,row,!spread))spread=!spread;
         return;
     }
     const int step=key==VK_LEFT?-1:1;
@@ -501,7 +501,6 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
         if(row==Aspect)display_settings.wide=value!=0;
         if(row==FPS)display_settings.select_fps(value);
         if(row==Sides)display_settings.field_sides=value!=0;
-        can_present=false;
         return;
     }
     if(row==Profile){

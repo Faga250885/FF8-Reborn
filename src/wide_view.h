@@ -139,6 +139,31 @@ struct WideView {
     static bool menu_canvas_draw(const Op& op){
         return op.target&&!op.clear&&!op.vertices.empty()&&std::abs(op.state.projection[0]-2.f/640)<.00001f;
     }
+    // The window artwork (borders, fills, hands, gauges, labels) as the EFIGS sheets place it. The
+    // Japanese engine keeps the same artwork in sheets twice as wide and tall, two of the others side
+    // by side: every coordinate is half, the second sheet half a texture to the right.
+    static bool double_sheet(){return engine_layout==&engine_layouts[1];}
+    static std::array<float,2> sheet_uv(const Vertex* q,int corner=0){
+        const float u=q[corner].uv[0][0],v=q[corner].uv[0][1];
+        if(!double_sheet())return {u,v};
+        float left=u;for(int i=0;i<6;++i)left=std::min(left,q[i].uv[0][0]);
+        return {(left>=.5f?u-.5f:u)*2,v*2};
+    }
+    static bool hand(const Vertex* q){
+        float u=1e9f,v=1e9f;for(int i=0;i<6;++i){const auto at=sheet_uv(q,i);u=std::min(u,at[0]);v=std::min(v,at[1]);}
+        return u>.8f&&u<.82f&&v<.01f;
+    }
+    // A border or a fill of a menu window, never a letter.
+    static bool window_piece(const Vertex* q){
+        float u=1e9f,v=1e9f,bottom=-1e9f;
+        for(int i=0;i<6;++i){const auto at=sheet_uv(q,i);u=std::min(u,at[0]);v=std::min(v,at[1]);bottom=std::max(bottom,at[1]);}
+        if(double_sheet()){
+            // The kanji share these coordinates, a tenth of a texel inside each cell and half as tall again.
+            const auto on_grid=[](float x){return std::abs(x*16-std::round(x*16))<.005f;};
+            if(!on_grid(u)||!on_grid(v)||bottom-v>.126f)return false;
+        }
+        return (u>=.125f&&u<.375f&&v<.1875f)||(u<.01f&&v>=.375f&&v<.625f);
+    }
     void spread_menu(const Frame& frame,double scale,int half_width){
         const float visible=float(frame.w/scale);
         menu_squeeze=640/visible;
@@ -161,18 +186,16 @@ struct WideView {
             const bool keyed=op.state.blend&&op.state.src_rgb==GL_SRC_ALPHA;
             for(int i=0;i+step<=int(op.vertices.size());i+=step){
                 const Vertex* q=op.vertices.data()+i;
-                Bounds box{q[0].p[0],q[0].p[0],q[0].p[1],q[0].p[1]};float u=q[0].uv[0][0],v=q[0].uv[0][1];
+                Bounds box{q[0].p[0],q[0].p[0],q[0].p[1],q[0].p[1]};
                 for(int j=1;j<step;j++){
                     box.l=std::min(box.l,q[j].p[0]);box.r=std::max(box.r,q[j].p[0]);
                     box.t=std::min(box.t,q[j].p[1]);box.b=std::max(box.b,q[j].p[1]);
-                    u=std::min(u,q[j].uv[0][0]);v=std::min(v,q[j].uv[0][1]);
                 }
                 // Window borders and fills, and anything that spans the canvas, are widened.
-                const bool window=step==6&&uses_texture(op.state)&&!keyed&&
-                    ((u>=.125f&&u<.375f&&v<.1875f)||(u<.01f&&v>=.375f&&v<.625f));
+                const bool window=step==6&&uses_texture(op.state)&&!keyed&&window_piece(q);
                 if(window||box.r-box.l>=400)continue;
                 // The pointing hand follows what it points at and never leads it.
-                const bool cursor=step==6&&std::abs(box.r-box.l-40)<.5f&&std::abs(box.b-box.t-32)<.5f&&u>.8f&&u<.82f&&v<.01f;
+                const bool cursor=step==6&&std::abs(box.r-box.l-40)<.5f&&std::abs(box.b-box.t-32)<.5f&&hand(q);
                 pieces.push_back({&op,i,step,box,int(pieces.size()),cursor});
             }
         }
@@ -410,7 +433,7 @@ struct WideView {
 
     static bool countdown_glyph(const Vertex* q,Bounds& b){
         return (q->p[1]==36||q->p[1]==68)&&q->p[0]>=500&&q->p[0]<=606&&
-               q->p[2]>=.001f&&q->p[2]<.00125f&&q->uv[0][1]==.625f&&
+               q->p[2]>=.001f&&q->p[2]<.00125f&&sheet_uv(q)[1]==.625f&&
                std::abs(q->p[3]-1.f)<=.002f&&flat_rect(q,b)&&
                b.t==36&&b.b==68&&b.l>=500&&b.r<=606&&
                (b.r-b.l==32||(b.l==540&&b.r==556));
@@ -424,7 +447,7 @@ struct WideView {
             const auto* q=op.vertices.data()+i;
             Bounds b;
             if(gf_clip&&!summon_hud&&q->p[1]>=358&&q->p[1]<=448&&
-               q[0].uv[0][1]==.375f&&flat_rect(q,b)&&b.l==244&&b.r==388&&
+               sheet_uv(q)[1]==.375f&&flat_rect(q,b)&&b.l==244&&b.r==388&&
                (b.t==358||b.t==388||b.t==418)&&b.b==b.t+30)summon_hud=true;
             // The countdown is drawn before the command hand. Its last
             // digit advances the hand's depth, even as the colon blinks.
@@ -436,14 +459,14 @@ struct WideView {
             // The status panels for Shot and Duel replace the HP rows, so
             // their shared "Time" label identifies the active corner HUD.
             if(limit_hud==LimitHud::none&&(q->p[1]==366||q->p[1]==416)&&
-               q->uv[0][0]==.8125f&&q->uv[0][1]==0.f&&hud_vertex(*q)&&flat_rect(q,b)&&
+               sheet_uv(q)==std::array<float,2>{.8125f,0.f}&&hud_vertex(*q)&&flat_rect(q,b)&&
                b.r-b.l==48&&b.b-b.t==16){
                 if(b.l==512&&b.t==416)limit_hud=LimitHud::shot;
                 if(b.l==518&&b.t==366)limit_hud=LimitHud::duel;
                 if(limit_hud!=LimitHud::none)limit_hud_depth=q->p[2];
             }
-            if(!duel_menu&&(q->p[0]==24||q->p[0]==40)&&(q->p[1]==344||q->p[1]==360)&&q->uv[0][0]==.1875f&&
-               q->uv[0][1]==0.f&&hud_vertex(*q)&&flat_rect(q,b)&&
+            if(!duel_menu&&(q->p[0]==24||q->p[0]==40)&&(q->p[1]==344||q->p[1]==360)&&sheet_uv(q)==std::array<float,2>{.1875f,0.f}&&
+               hud_vertex(*q)&&flat_rect(q,b)&&
                b.l==24&&b.r==40&&b.t==344&&b.b==360)duel_menu=true;
         }
     }
@@ -518,8 +541,8 @@ struct WideView {
         // The two tiles of the floating target label ("Blanco") can be
         // batched with UI artwork even when the battler is behind a window.
         if(r-l==32&&b-t==32&&q->p[2]>=.00199f&&q->p[2]<.0024f&&
-           std::abs(q[0].uv[0][1]-.5f)<.001f&&
-           (q[0].uv[0][0]>.999f||std::abs(q[0].uv[0][0]-.125f)<.001f))return 0;
+           std::abs(sheet_uv(q)[1]-.5f)<.001f&&
+           (sheet_uv(q)[0]>.999f||std::abs(sheet_uv(q)[0]-.125f)<.001f))return 0;
         if(t>=344&&l>=436)return 1;
         if(t>=296&&r<=name_column)return -1;
         return 0;
@@ -566,19 +589,18 @@ struct WideView {
            op.vertices.empty()||op.vertices.size()%6||!hud_vertex(op.vertices.front()))return vertices;
         for(size_t i=0;i<op.vertices.size();i+=6){
             const auto* q=op.vertices.data()+i;
-            if((q[0].uv[0][0]!=.125f&&q[0].uv[0][0]!=.0625f)||
-               (q[0].uv[0][1]!=.3125f&&q[0].uv[0][1]!=.375f))continue;
+            const auto first=sheet_uv(q);
+            if((first[0]!=.125f&&first[0]!=.0625f)||(first[1]!=.3125f&&first[1]!=.375f))continue;
             Bounds b;
             if(!flat_rect(q,b)||b.l<514||b.r>610||b.r-b.l!=16||b.b-b.t!=16||
                (b.t!=370&&b.t!=400&&b.t!=430))continue;
             bool cell=true;
             for(unsigned j=0;j<6;++j)
-                cell&=q[j].uv[0][0]==(q[j].p[0]==b.l?.0625f:.125f)&&
-                      q[j].uv[0][1]==(q[j].p[1]==b.t?.3125f:.375f);
+                cell&=sheet_uv(q,j)==std::array<float,2>{q[j].p[0]==b.l?.0625f:.125f,q[j].p[1]==b.t?.3125f:.375f};
             if(!cell)continue;
             if(vertices!=buffer.data()){buffer.assign(vertices,vertices+op.vertices.size());vertices=buffer.data();}
             for(unsigned j=0;j<6;++j)
-                buffer[i+j].uv[0][0]+=(q[j].p[0]==b.l?1.f:-1.f)/512;
+                buffer[i+j].uv[0][0]+=(q[j].p[0]==b.l?1.f:-1.f)/(double_sheet()?1024:512);
         }
         return vertices;
     }

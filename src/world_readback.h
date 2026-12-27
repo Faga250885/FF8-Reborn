@@ -1,11 +1,7 @@
 // The buffers contain only one pair of samples. No result from an earlier
 // native tick may grant permission to present the current pair.
 static constexpr GLsizeiptr parity_plane_bytes=160*90*4;
-static constexpr GLsizeiptr parity_storage_bytes=2*parity_plane_bytes+
-    (deck_renderer?160*DeckOutputAudit::rows*4:0);
-static int parity_read_rows(){
-    return deck_renderer&&deck_output.submitted_count?180+DeckOutputAudit::rows:180;
-}
+static constexpr GLsizeiptr parity_storage_bytes=2*parity_plane_bytes;
 struct ParityReadState {
     GLint fbo,buffer,pack;
     ParityReadState(){
@@ -18,9 +14,9 @@ struct ParityReadState {
         pBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glReadBuffer(buffer);
         glPopClientAttrib();pBindBuffer(GL_PIXEL_PACK_BUFFER,pack);
     }
-    static void read(GLuint src,void* out,int rows){
+    static void read(GLuint src,void* out){
         pBindFramebuffer(GL_READ_FRAMEBUFFER,src);glReadBuffer(GL_COLOR_ATTACHMENT0);
-        glReadPixels(0,0,160,rows,GL_RGBA,GL_UNSIGNED_BYTE,out);
+        glReadPixels(0,0,160,180,GL_RGBA,GL_UNSIGNED_BYTE,out);
     }
 };
 struct WorldReadback {
@@ -61,7 +57,7 @@ struct WorldReadback {
                     allocated=size==parity_storage_bytes;
                 }
                 if(allocated){
-                    ParityReadState::read(parity_samples.fbo,nullptr,parity_read_rows());
+                    ParityReadState::read(parity_samples.fbo,nullptr);
                 }
             }
             const GLenum error=glGetError();
@@ -81,7 +77,7 @@ struct WorldReadback {
     bool copy(BYTE* target){
         const double begin=now();
         GLint old;glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&old);pBindBuffer(GL_PIXEL_PACK_BUFFER,buffer);
-        const size_t bytes=size_t(160*4*parity_read_rows());
+        const size_t bytes=size_t(parity_storage_bytes);
         const BYTE* ptr=static_cast<const BYTE*>(map(GL_PIXEL_PACK_BUFFER,0,bytes,GL_MAP_READ_BIT));
         bool okay=false;
         if(ptr){

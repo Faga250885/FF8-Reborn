@@ -419,6 +419,8 @@ static void canvas_forget(GLint id){
         if(it->second.colour==id||it->second.depth==id){if(it->second.large)--canvases_large;it=canvases.erase(it);}else ++it;
     }
 }
+// Keeps the followed state (fixed_cache) right when the rectangles change behind it.
+static void rects_changed(const GLint* viewport,const GLint* box);
 // Around a draw or a clear: what goes to an enlarged canvas covers it at its new size.
 struct CanvasScale{
     GLint viewport[4],box[4];bool on=false,scissor=false;
@@ -432,11 +434,17 @@ struct CanvasScale{
         on=true;glViewport(viewport[0]*HS,viewport[1]*HS,viewport[2]*HS,viewport[3]*HS);
         scissor=glIsEnabled(GL_SCISSOR_TEST)!=GL_FALSE;
         if(scissor){glGetIntegerv(GL_SCISSOR_BOX,box);glScissor(box[0]*HS,box[1]*HS,box[2]*HS,box[3]*HS);}
+        follow(HS);
     }
     ~CanvasScale(){
         if(!on)return;
         glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
         if(scissor)glScissor(box[0],box[1],box[2],box[3]);
+        follow(1);
+    }
+    void follow(int scale)const{
+        GLint v[4],b[4];for(int i=0;i<4;++i){v[i]=viewport[i]*scale;b[i]=scissor?box[i]*scale:0;}
+        rects_changed(v,scissor?b:nullptr);
     }
     CanvasScale(const CanvasScale&)=delete;CanvasScale& operator=(const CanvasScale&)=delete;
 };

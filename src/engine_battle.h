@@ -6,9 +6,10 @@
 // present. Nothing is built from finished images; every frame is the
 // engine's own projection of its own models.
 namespace battle {
-static constexpr uint32_t camera_at=0x1d97778,frame_at=0x1d8e04c,prim_at=0x1d8e054,prim_limit_at=0x1d969a8,
-    pool_base=0x1c48828,pool_size=0x60000,pool_at=0x1ca8828,sky_at=0x1d96da4,stage_block=0x1d98980,ot_start=0x4484;
-static constexpr uint32_t stage_draw_rva=0x7d5020,actor_draw_rva=0x7dd150,mesh_rva=0x7f9310,mesh_flag=0xb8b9f8;
+static constexpr Edition camera_at={0x1d97778,0x229b858},frame_at={0x1d8e04c,0x229212c},prim_at={0x1d8e054,0x2292134},prim_limit_at={0x1d969a8,0x229aa88},
+    pool_base={0x1c48828,0x214e7c0},pool_at={0x1ca8828,0x21ae7c0},sky_at={0x1d96da4,0x229ae84},stage_block={0x1d98980,0x229ca60};
+static constexpr uint32_t pool_size=0x60000,ot_start=0x4484;
+static constexpr Edition stage_draw_rva={0x7d5020,0x80f550},actor_draw_rva={0x7dd150,0x817680},mesh_rva={0x7f9310,0x833840},mesh_flag={0xb8b9f8,0xd8f718};
 static uint32_t rd32(uint32_t address){uint32_t v=0;native_pose::fetch(address,&v,4);return v;}
 static void wr32(uint32_t address,uint32_t v){store(address,(const BYTE*)&v,4);}
 static uint32_t& reg(void* cpu,unsigned offset){return *(uint32_t*)((BYTE*)cpu+offset);}
@@ -215,7 +216,7 @@ static uint32_t guest(void* cpu,uint32_t rva,uint32_t stack,std::initializer_lis
 // What the battle loop does between drawing its table and starting the next
 // frame: flush the driver's layers, present, clear, begin the next scene.
 static void present_and_begin(void* cpu,uint32_t stack){
-    uint32_t object=guest(cpu,0x9f410,stack,{});
+    uint32_t object=guest(cpu,at(0x9f410,0xa0130),stack,{});
 #ifdef GEO_QA_FULL
     // Test builds only: the display object as a Steam Deck has shown it.
     static const bool no_object_test=GetFileAttributesA("FF8_geometry_noobject_test.enabled")!=INVALID_FILE_ATTRIBUTES;
@@ -230,22 +231,22 @@ static void present_and_begin(void* cpu,uint32_t stack){
         if(told<4){++told;char line[120];snprintf(line,sizeof(line),"engine battle: no display object (%08x), in-between frame not shown\n",object);log(line);}
         return;
     }
-    if(!rd32(0x1cff844)){
-        guest(cpu,0x2fe020,stack,{});guest(cpu,0x2441a0,stack,{});
-        guest(cpu,0x104830,stack,{1,object});guest(cpu,0x305f20,stack,{});
+    if(!rd32(at(0x1cff844,0x22057dc))){
+        guest(cpu,at(0x2fe020,0x311130),stack,{});guest(cpu,at(0x2441a0,0x244e50),stack,{});
+        guest(cpu,at(0x104830,0x105550),stack,{1,object});guest(cpu,at(0x305f20,0x319e20),stack,{});
     }
-    wr32(0x1b477f4,0);
-    guest(cpu,0x104a90,stack,{object});
+    wr32(at(0x1b477f4,0x204d78c),0);
+    guest(cpu,at(0x104a90,0x1057b0),stack,{object});
     // The outer loop presents after the frame handler returns (41DF0C).
-    {const uint32_t wanted=rd32(object+0xb88);wr32(object+0xb88,1);guest(cpu,0x100e00,stack,{object});wr32(object+0xb88,wanted);}
+    {const uint32_t wanted=rd32(object+0xb88);wr32(object+0xb88,1);guest(cpu,at(0x100e00,0x101b20),stack,{object});wr32(object+0xb88,wanted);}
     const bool own=!rd32(object+0xba8);
-    if(own)guest(cpu,0x2190d0,stack,{0,0,0x280,0x1e0});
+    if(own)guest(cpu,at(0x2190d0,0x219d70),stack,{0,0,0x280,0x1e0});
     const uint32_t color=stack+0xc0,black[4]={0,0,0,0x3f800000};
     store(color,(const BYTE*)black,16);
-    guest(cpu,0x101d90,stack,{color,object});
-    guest(cpu,0x1013c0,stack,{1,1,1,object});
-    if(own)guest(cpu,0x2190d0,stack,{rd32(0x1a7764c),rd32(0x1a77648),rd32(0x1a77654),rd32(0x1a77650)});
-    guest(cpu,0x104960,stack,{0,object});
+    guest(cpu,at(0x101d90,0x102ab0),stack,{color,object});
+    guest(cpu,at(0x1013c0,0x1020e0),stack,{1,1,1,object});
+    if(own)guest(cpu,at(0x2190d0,0x219d70),stack,{rd32(at(0x1a7764c,0x1f7d16c)),rd32(at(0x1a77648,0x1f7d168)),rd32(at(0x1a77654,0x1f7d174)),rd32(at(0x1a77650,0x1f7d170))});
+    guest(cpu,at(0x104960,0x105680),stack,{0,object});
 }
 struct Saved {uint32_t address;std::vector<BYTE> bytes;};
 static std::vector<Saved> live;
@@ -618,7 +619,7 @@ static void report(char* line,size_t size){
 // engine's own drawing routines receive the position half a step further.
 namespace encounter {
 using battle::rd32;using battle::wr32;using battle::reg;
-static constexpr uint32_t counter_at=0x204e2e8;
+static constexpr Edition counter_at={0x204e2e8,0x25523c8};
 static unsigned fine=0,count=0,frames=0;static float fraction=0;static double stepped_at=0;
 static void (__cdecl *original[2])(void*);
 static void (__cdecl *spin_original)(void*);

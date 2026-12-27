@@ -1,12 +1,12 @@
 # FF8 Reborn
 
-**[Descargar para Windows](https://github.com/Faga250885/FF8-Reborn/releases/latest/download/FF8-Reborn-Setup.exe)** · **[Descargar para Steam Deck](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.2-deck.4/FF8-Reborn-Deck-Setup)** · [Read in English](README.md) · [Galería de capturas](docs/GALERIA.md)
+**[Descargar para Windows](https://github.com/Faga250885/FF8-Reborn/releases/latest/download/FF8-Reborn-Setup.exe)** · **[Descargar para Steam Deck](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.3-deck.1/FF8-Reborn-Deck-Setup)** · [Read in English](README.md) · [Galería de capturas](docs/GALERIA.md)
 
 > [!IMPORTANT]
 > **Versión 1.5: el motor del juego corre a 60 FPS.** FF8 Reborn ya no genera cuadros intermedios. Ahora hace que el propio motor de FINAL FANTASY VIII avance y dibuje 60 veces por segundo en ciudades, en el mapamundi y en las batallas. En busca de estabilidad, esta versión ofrece **Original**, **30 FPS** o **60 FPS**; pronto trabajaremos en una versión de 120 FPS. [Cómo funciona y por qué es mejor](#el-motor-a-60-fps)
 
 > [!NOTE]
-> **Steam Deck.** La versión 1.7.2-deck.4 lleva el mismo motor a 60 FPS. Está compilada y probada con el renderizador de Deck en un PC con Windows; ya se ha jugado en una Deck física, donde los 60 FPS siguen siendo experimentales y se recomiendan 30. Si la consola no alcanza 60 FPS en algún tipo de escena, el mod vuelve ahí al ritmo original del juego. Usa **Pantalla → Buscar actualizaciones** y reinicia el juego para instalar la [actualización de Deck](https://github.com/Faga250885/FF8-Reborn/releases/tag/v1.7.2-deck.4).
+> **Steam Deck.** La versión 1.7.3-deck.1 lleva el mismo motor a 60 FPS. Está compilada y probada con el renderizador de Deck en un PC con Windows; versiones 1.7 anteriores ya se han jugado en una Deck física, donde los 60 FPS siguen siendo experimentales y se recomiendan 30. Si la consola no alcanza 60 FPS en algún tipo de escena, el mod vuelve ahí al ritmo original del juego. Usa **Pantalla → Buscar actualizaciones** y reinicia el juego para instalar la [actualización de Deck](https://github.com/Faga250885/FF8-Reborn/releases/tag/v1.7.3-deck.1).
 
 FF8 Reborn es un mod visual gratuito para **FINAL FANTASY VIII Remastered** de Steam. Hace que el motor del juego corra a 60 FPS en Windows y Steam Deck, sin generar cuadros, o te deja la cadencia original. También puedes ampliar la cámara de batallas y mapamundi y ajustar cómo se integran los modelos con los fondos prerenderizados. Todo se cambia desde el menú mientras juegas.
 
@@ -58,7 +58,7 @@ Estas vistas utilizan el renderizador actual del mod sobre una escena capturada 
 | Mapamundi | 30 pasos por segundo y cuadros interpolados por el mod. | El bucle corre a 60. La posición, el rumbo y la cámara avanzan la mitad en cada paso y el resto se arrastra al siguiente. Los objetos errantes, las texturas animadas y el contador de pasos, del que dependen los encuentros, se ejecutan un paso sí y otro no: la velocidad del juego y la frecuencia de combates no cambian. |
 | Batallas | 15 pasos por segundo y cuadros interpolados por el mod. | La lógica sigue a 15 pasos por segundo, así que las barras de turno, el daño, las ventanas de entrada y la duración de las animaciones son las originales. Entre dos pasos, el motor vuelve a dibujar tres veces el escenario y todos los modelos (grupo, enemigos, G.F. y modelos adicionales) con la cámara, la matriz de cada actor y sus huesos en valores intermedios. Los cambios de plano se detectan y no se mezclan. |
 | Entrada a batalla | Remolino y barrido a 30. | El remolino y el barrido avanzan a 60 con medios pasos, y la pantalla de carga se presenta a 60 en lugar de a 15. |
-| Triple Triad | 15 pasos por segundo y cuadros interpolados por el mod. | El minijuego conserva sus 15 pasos por segundo. Sus cartas y su cursor son planos, así que el mod los presenta a 60 colocándolos en posiciones intermedias, igual que los efectos de magia. |
+| Triple Triad | 15 pasos por segundo y cuadros interpolados por el mod. | El minijuego ya dibuja 60 cuadros por segundo por su cuenta, así que el mod los muestra tal cual. |
 | Menús del juego | Entre 50 y 60 FPS, igualados a 60 por el mod. | El juego los dibuja a su ritmo propio: entre 55 y 60 FPS con el menú abierto, y algo menos durante el segundo en que se abre o se cierra. |
 | Vídeos | Cadencia original. | Cadencia original. |
 
@@ -75,9 +75,15 @@ Estas vistas utilizan el renderizador actual del mod sobre una escena capturada 
 
 **Si el equipo no llega a 60.** Con el motor a 60, un cuadro que tarda más de 16,7 ms retrasaría el juego. En batalla, un momento que no cabe, como un efecto de más de mil piezas que el motor dibuja de nuevo en cada cuadro, se muestra en la mitad de cuadros mientras dura: 30 por segundo, cada uno dibujado por el motor, con la batalla a su velocidad normal. Vuelve a 60 un cuarto de segundo después de que los cuadros quepan otra vez. Más allá de eso, el mod vigila el intervalo entre cuadros. Si la mayoría de los cuadros llega tarde, por ejemplo con una pantalla a 50 Hz o con un límite de 40 FPS en Steam Deck, vuelve al ritmo original del juego en ese tipo de escena y lo anota en `FF8_geometry.log`. En F8 puedes elegir 60 FPS de nuevo.
 
-**Edición japonesa.** El motor a 60 está disponible para `FFVIII_EFIGS.dll` (inglés, español, francés, alemán e italiano). Con el motor japonés, las opciones de 30 y 60 FPS siguen usando la interpolación de la versión anterior.
+**Edición japonesa.** El motor a 60 funciona igual con `FFVIII_JP.dll` que con `FFVIII_EFIGS.dll` (inglés, español, francés, alemán e italiano). La interpolación de las versiones anteriores ya no forma parte del mod.
 
 **Límites conocidos.** En el PC de pruebas, la tormenta de Quezacotl (de 2 a 4 segundos) y la llegada de Doomtrain (unos 6 segundos) dibujan más de mil piezas por cuadro y se muestran a 30 cuadros por segundo; después vuelven a 60. Algunos efectos de invocaciones y magias están hechos para la imagen 4:3. En pantalla ancha, la ola y los rayos de luz de Sirena o el campo de hielo de Shiva terminan donde terminaba la imagen 4:3, igual que en versiones anteriores. Triple Triad conserva su tablero 4:3 entre barras laterales.
+
+## Novedades de la versión 1.7.3 (Windows) y 1.7.3-deck.1 (Steam Deck)
+
+- **Las batallas ya no se ponen lentas al aparecer los personajes.** El mod preguntaba su estado al controlador gráfico muchas veces por modelo, y algunos equipos tardan en responder. Ahora lleva la cuenta él mismo.
+- **Se retiró la antigua interpolación de cuadros.** Desde la versión 1.5 todos los cuadros los dibuja el motor. El código del método anterior ya no está en el mod.
+- **La edición japonesa usa el motor a 60 FPS.** `FFVIII_JP.dll` corre a 60 FPS reales como los demás idiomas, y sus menús y paneles de batalla en pantalla ancha quedan bien colocados.
 
 ## Novedades de la versión 1.7.2 (Windows)
 
@@ -197,18 +203,18 @@ La animación se grabó con la versión 1.4, que todavía ofrecía un objetivo d
 | **30 FPS** (recomendada en Steam Deck, y su valor inicial) | El juego dibuja a su ritmo habitual, unos 30 FPS. | La lógica sigue a 15 pasos por segundo y el motor dibuja 30 cuadros por segundo con una pose intermedia. |
 | **60 FPS** (predeterminada en instalaciones nuevas) | El motor del juego corre a 60 pasos por segundo. | La lógica sigue a 15 pasos por segundo y el motor dibuja 60 cuadros por segundo con poses intermedias. |
 
-La Deck usa el mismo motor a 60 FPS que Windows. [Cómo funciona](#el-motor-a-60-fps). Las películas mantienen su cadencia original. La versión 1.7.2-deck.4 se probó con el renderizador de Deck en Windows y ya se ha jugado en una Deck física, donde se recomiendan 30 FPS y los 60 son experimentales. Si la consola no sostiene 60 FPS, por ejemplo con el límite de la consola en 40 FPS, el mod vuelve al ritmo original en ese tipo de escena.
+La Deck usa el mismo motor a 60 FPS que Windows. [Cómo funciona](#el-motor-a-60-fps). Las películas mantienen su cadencia original. La versión 1.7.3-deck.1 se probó con el renderizador de Deck en Windows; versiones 1.7 anteriores ya se han jugado en una Deck física, donde se recomiendan 30 FPS y los 60 son experimentales. Si la consola no sostiene 60 FPS, por ejemplo con el límite de la consola en 40 FPS, el mod vuelve al ritmo original en ese tipo de escena.
 
 ### Instalar o actualizar en Steam Deck
 
 Si tienes la versión **1.4.0-deck.1** o posterior, pulsa **View + Menu → Check for updates → Download update**. Cuando aparezca **Update ready**, cierra FFVIII y su lanzador y vuelve a abrir el juego. Si ya tenías seleccionado **Original**, se conserva; si tenías 30 o 60 FPS, también. Para instalar por primera vez, sigue estos pasos.
 
 1. Instala **FINAL FANTASY VIII Remastered** en Steam. Cierra el juego y su lanzador.
-2. Cambia al modo Escritorio y descarga [FF8-Reborn-Deck-Setup](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.2-deck.4/FF8-Reborn-Deck-Setup).
+2. Cambia al modo Escritorio y descarga [FF8-Reborn-Deck-Setup](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.3-deck.1/FF8-Reborn-Deck-Setup).
 3. En Dolphin, haz clic derecho sobre el archivo. En **Propiedades → Permisos**, marca **Es ejecutable** y pulsa **Aceptar**.
 4. Abre el archivo con doble clic y pulsa **Install**. Cuando termine, vuelve al modo Juego y abre FFVIII desde Steam. Pulsa **Vista + Menú** a la vez para abrir los ajustes del mod.
 
-El instalador reconoce las bibliotecas de Steam, incluidas las de la microSD. Si te pide localizar una biblioteca, elige la carpeta que contiene `steamapps`. Para quitar el mod, cierra el juego, abre de nuevo el instalador y elige **Uninstall**. La interfaz usa Python 3.8 o superior y Zenity. También está disponible el [instalador de línea de comandos](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.2-deck.4/FF8-Reborn-Deck.pyz).
+El instalador reconoce las bibliotecas de Steam, incluidas las de la microSD. Si te pide localizar una biblioteca, elige la carpeta que contiene `steamapps`. Para quitar el mod, cierra el juego, abre de nuevo el instalador y elige **Uninstall**. La interfaz usa Python 3.8 o superior y Zenity. También está disponible el [instalador de línea de comandos](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.7.3-deck.1/FF8-Reborn-Deck.pyz).
 
 Si acabamos de publicar una versión y ves **Up to date**, compara **Display → Installed version** con la versión de Steam Deck que aparece arriba. GitHub puede tardar unos minutos en mostrarla al juego. Pulsa **Check for updates** de nuevo. Si la fila cambia a **Download update**, pulsa **A** otra vez para descargarla. También puedes cerrar FFVIII y usar **Update or repair** en el instalador de modo Escritorio para actualizar conservando tus ajustes.
 

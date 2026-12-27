@@ -67,7 +67,7 @@ int main(){
     update_status=[](){return update_available;};update_action=[](){++updates;};
     key(VK_LEFT);key(VK_RIGHT);key(VK_RETURN);tap(XINPUT_GAMEPAD_A);
     assert(selected()==InstalledVersion&&section_view()==Section::Display&&updates==0&&!dirty);
-    assert(same_filter(initial,s)&&display_settings.fps==fps&&display_settings.wide==initial_wide);
+    assert(same_filter(initial,s)&&display_settings.fps_setting==fps&&display_settings.wide==initial_wide);
     key(VK_UP);assert(selected()==ModUpdate);
     key(VK_LEFT);assert(updates==0);tap(XINPUT_GAMEPAD_A);assert(updates==1);
     update_status=[](){return update_downloading;};key(VK_RETURN);assert(updates==1);
@@ -245,7 +245,7 @@ int main(){
     tap(XINPUT_GAMEPAD_A);assert(!open&&!capture_pad&&!confirm_close);
     assert(!dirty&&!save_failed()&&active_profile==custom&&custom_base==8);
     read();
-    assert(s.motion_blur==0&&display_settings.fps==fps);
+    assert(s.motion_blur==0&&display_settings.fps_setting==fps);
 
     key(VK_F8);
     go(MotionBlur);

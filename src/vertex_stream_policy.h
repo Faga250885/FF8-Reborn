@@ -10,15 +10,15 @@ struct VertexStreamPolicy {
         Bucket* timing=nullptr;
         bool stream=false;
     };
-    Bucket buckets[3][2][2][3][3]={};
+    Bucket buckets[3][2][3][3]={};
     unsigned retry_upload=0;
 
-    Choice choose(int mode,size_t draws,unsigned vertices,bool wide,bool endpoint,bool cut){
-        if(cut||!draws||!vertices||mode<1||mode>3)return {};
+    Choice choose(int mode,size_t draws,unsigned vertices,bool wide){
+        if(!draws||!vertices||mode<1||mode>3)return {};
         if(retry_upload){--retry_upload;return {};}
         const int draw_class=draws<64?0:draws<240?1:2;
         const int vertex_class=vertices<2048?0:vertices<8192?1:2;
-        auto& b=buckets[mode-1][wide][endpoint][draw_class][vertex_class];
+        auto& b=buckets[mode-1][wide][draw_class][vertex_class];
         if(b.cooldown){--b.cooldown;return {nullptr,b.preferred};}
         // ABBAAB interleaves both paths. The median discards a cold buffer
         // allocation, a driver stall or a preemption on either path.
