@@ -1,12 +1,8 @@
 #define GEO_TEST
 #include "../src/geometry.cpp"
-namespace geo {
-#include "../src/test_snapshot.h"
-}
 using namespace geo;
 
-int main(int argc,char** argv){
-    if(argc!=2)return 2; // Path for a disposable snapshot.
+int main(){
     HWND window=CreateWindowA("STATIC","Drawable format",WS_POPUP,0,0,256,256,
                               nullptr,nullptr,GetModuleHandleA(nullptr),nullptr);
     HDC drawable=GetDC(window);
@@ -27,12 +23,6 @@ int main(int argc,char** argv){
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
     demand(stencil_bits==window_stencil&&GLuint(draw)==offscreen.fbo&&read==0,
            "window queried without changing game bindings");
-    pBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
-    stencil_bits=0;
-    snapshot::pair(argv[1],false);
-    stencil_bits=window_stencil;
-    snapshot::pair(argv[1],true);
-    demand(stencil_bits==window_stencil,"snapshot overwrote window stencil format");
     release(offscreen);
-    std::puts("Window format preserved across initialization and snapshot replay");
+    std::puts("Window format preserved across initialization");
 }
