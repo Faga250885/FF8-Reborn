@@ -507,6 +507,7 @@ static int frames_per_tick=4,showing=4;
 // Four frames a tick make 60 a second, two make 30 (the menu's choice).
 static int most_frames(){return rate==30?2:4;}
 static unsigned over_ticks=0,under_ticks=0,stat_reduced=0;
+static BattleCost& cost=battle_cost;
 static double left_at=0,left_swap=0;
 // Whether the tick being drawn is shown blended from the one before (not across a camera cut).
 static bool blending=false;
@@ -580,16 +581,20 @@ static void __cdecl draw(void* cpu){
         wait_frame(fast?45.:15.*shown);
         const double began=now();
         if(g)render(cpu,entry-0x100,list,*g,p,k/4.f,pool_top,scratch_end);
+        const double rendered=now();cost.redraw+=rendered-began;
         if(k==4)for(auto it=live.rbegin();it!=live.rend();++it)store(it->address,it->bytes.data(),it->bytes.size());
         if(g)list_primitives(list,g->prim_end,scratch_end);else listed_set=false;
         reg(cpu,0x2c)=entry;
         phase=k;first=k==stride;
+        const double walked=now();cost.list+=walked-rendered;
         draw_begin=building.ops.size();
         draw_original(cpu);++stat_frames;
         draw_end=building.ops.size();
-        if(k<4)present_and_begin(cpu,entry-0x100);
+        const double drawn=now();cost.draw+=drawn-walked;
+        if(k<4){const double swapped=real_swap_seconds;present_and_begin(cpu,entry-0x100);cost.present+=now()-drawn-(real_swap_seconds-swapped);}
         work+=now()-began;
     }
+    ++cost.ticks;cost.frames+=shown;cost.logic+=logic;cost.late+=late_frames-late_before;
     // Three ticks in a row whose frames came late halve the frames (a late tick or two is a file
     // being read, not the scene). Four ticks in which twice as many would have fitted, by what
     // each frame cost, bring them back.
