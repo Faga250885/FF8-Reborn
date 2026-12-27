@@ -160,9 +160,10 @@ struct WideView {
         if(double_sheet()){
             // The kanji share these coordinates, a tenth of a texel inside each cell and half as tall again.
             const auto on_grid=[](float x){return std::abs(x*16-std::round(x*16))<.005f;};
-            if(!on_grid(u)||!on_grid(v)||bottom-v>.126f)return false;
+            if(!on_grid(u)||!on_grid(v))return false;
         }
-        return (u>=.125f&&u<.375f&&v<.1875f)||(u<.01f&&v>=.375f&&v<.625f);
+        // The portraits share the coordinates too, in one piece far taller than any of a window.
+        return bottom-v<.126f&&((u>=.125f&&u<.375f&&v<.1875f)||(u<.01f&&v>=.375f&&v<.625f));
     }
     void spread_menu(const Frame& frame,double scale,int half_width){
         const float visible=float(frame.w/scale);

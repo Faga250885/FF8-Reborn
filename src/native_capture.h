@@ -45,7 +45,7 @@ static BYTE* guest_page(uint32_t address,bool write){
     GuestPage& c=guest_page_cache[page&1023];
     if(c.page!=page||c.host!=host){
         MEMORY_BASIC_INFORMATION info{};
-        if(!VirtualQuery((const void*)host,&info,sizeof(info))||info.State!=MEM_COMMIT||(info.Protect&(PAGE_GUARD|PAGE_NOACCESS))||
+        if(!memory_region(host,info)||info.State!=MEM_COMMIT||(info.Protect&(PAGE_GUARD|PAGE_NOACCESS))||
            (uintptr_t)info.BaseAddress+info.RegionSize<host+4096)return nullptr;
         c.page=page;c.host=host;c.writable=takes_writes(info);
     }
