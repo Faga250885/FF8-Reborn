@@ -1,9 +1,6 @@
 // English, Spanish, French, German, Italian, Japanese. Sorted by English text.
     {L"%d lines", L"%d líneas", L"%d lignes", L"%d Zeilen", L"%d linee", L"%dライン"},
     {L"1 sec", L"1 s", L"1 s", L"1 s", L"1 s", L"1秒"},
-    {L"30 FPS (recommended)", L"30 FPS (recomendado)", L"30 FPS (conseillé)", L"30 FPS (empfohlen)", L"30 FPS (consigliato)", L"30 FPS (推奨)"},
-    {L"30 FPS is the stable choice on Steam Deck. 60 FPS is experimental.", L"En Steam Deck, 30 FPS es lo estable. 60 FPS es experimental.", L"Sur Steam Deck, 30 FPS est stable. 60 FPS est expérimental.", L"Auf dem Steam Deck sind 30 FPS stabil. 60 FPS sind experimentell.", L"Su Steam Deck 30 FPS è stabile. 60 FPS è sperimentale.", L"Steam Deckでは30 FPSが安定。60 FPSは試験的です。"},
-    {L"60 FPS (experimental)", L"60 FPS (experimental)", L"60 FPS (expérimental)", L"60 FPS (experimentell)", L"60 FPS (sperimentale)", L"60 FPS (試験的)"},
     {L"Adjust", L"Ajustar", L"Régler", L"Ändern", L"Regola", L"調整"},
     {L"Adjust by 5 lines. Enter / A enables Auto.", L"Cambia de 5 en 5 líneas. Intro / A activa Auto.", L"Règle par pas de 5 lignes. Entrée / A active Auto.", L"In 5er-Schritten ändern. Enter / A aktiviert Auto.", L"Regola a passi di 5 linee. Invio / A attiva Auto.", L"5ラインずつ調整します。Enter / Aで自動に切り替えます。"},
     {L"Adjust how sharply the phosphor edges appear.", L"Ajusta la nitidez de los bordes del patrón.", L"Règle la netteté des bords du motif.", L"Regelt die Kantenschärfe der Leuchtstoffmaske.", L"Regola la nitidezza dei bordi dei fosfori.", L"蛍光体の境界の鮮明さを調整します。"},

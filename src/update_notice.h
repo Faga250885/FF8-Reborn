@@ -10,6 +10,8 @@ struct Lifetime {
         if(offered>last_shown)return 1;
         return float(std::clamp((began+12.-time)/2.,0.,1.));
     }
+    // The same release was found again half an hour later: give its notice and cue once more.
+    void again(){last_shown=0;}
     bool presented(unsigned build,double time){
         if(build<=last_shown)return false;
         last_shown=build;
