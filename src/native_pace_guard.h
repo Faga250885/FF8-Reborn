@@ -59,6 +59,9 @@ struct NativePaceGuard {
         if(!window_start)window_start=time;
         if(state==State::suspended)return Event::none;
         if(state==State::watching&&(!active||time<quiet_until)){reset_window(time);return Event::none;}
+        // A menu or a loading screen starts the count again: the few slow frames of the way back
+        // to the scene are not enough to judge it by.
+        if(state==State::watching&&!gameplay(mode)){reset_window(time);return Event::none;}
         const double tick=nominal(mode);
         if(eligible&&tick>0&&interval>0&&interval<.25){
             ++ticks;late+=is_late(mode,interval);interval_sum+=interval;

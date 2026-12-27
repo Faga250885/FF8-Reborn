@@ -1,4 +1,4 @@
-// The supported EFIGS renderer uses these two core entries to link and
+// The game's renderer uses these two core entries to link and
 // delete programs. Uniform values and sampler units are read on each draw.
 namespace deck_programs {
 struct Layout {
@@ -9,7 +9,7 @@ static thread_local std::unordered_map<GLuint,Layout> layouts;
 static std::atomic<unsigned> generation{0};
 static thread_local unsigned last_generation=0;
 static bool installed=false;
-static constexpr size_t link_slot=0x178b89c,delete_slot=0x178e0e4;
+static constexpr Edition link_slot={0x178b89c,0x179d3d4},delete_slot={0x178e0e4,0x179fc1c};
 static PFNGLLINKPROGRAMPROC original_link;
 static PFNGLDELETEPROGRAMPROC original_delete;
 static void APIENTRY link(GLuint program){

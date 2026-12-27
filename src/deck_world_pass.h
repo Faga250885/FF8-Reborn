@@ -45,7 +45,7 @@ struct WorldPositions {
 };
 static bool direct_world_frame(){
     auto& pass=deck_world;
-    if(!pass.view||inside||!enabled||!loaded||!native_rate_for_mode(2)||!display_settings.wide||
+    if(!pass.view||inside||!enabled||!loaded||!display_settings.wide||
        GetCurrentThreadId()!=thread||wglGetCurrentContext()!=context)return false;
     if(!pass.checked){
         pass.checked=true;

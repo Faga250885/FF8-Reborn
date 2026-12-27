@@ -1,5 +1,5 @@
 #pragma once
-// Windows: state the engine changes through GLEW entries rather than
+// State the engine changes through GLEW entries rather than
 // OPENGL32 imports. GLEW keeps its entry points in one table inside the
 // engine image, next to the framebuffer entries the mod already observes.
 // Each entry is found by its value in that table and replaced with a
@@ -32,6 +32,10 @@ static void (*blend_equation_changed)(GLenum,GLenum)=nullptr;
 static void (*blend_func_changed)(GLenum,GLenum,GLenum,GLenum)=nullptr;
 static void (*blend_color_changed)()=nullptr;
 static void (*vertex_array_changed)()=nullptr;
+static void (*buffer_changed)(GLenum)=nullptr;
+// A uniform of the current program was set: its location and new value, or null when only the change is known.
+static void (*uniform_changed)(GLint,const GLfloat*,const GLint*,unsigned)=nullptr;
+static void (*attachment_changed)()=nullptr;
 static void (*texture_names_changed)(GLsizei,const GLuint*)=nullptr;
 // Stencil state set through GLEW entries, and textures bound through the
 // EXT_texture_object entry: the observers only forget what they knew.
@@ -71,6 +75,7 @@ template<int A> static void APIENTRY bind_buffer(GLenum target,GLuint id){
     original_buffer[A](target,id);
     if(target==GL_ARRAY_BUFFER)array_buffer=GLint(id);
     else if(target==GL_ELEMENT_ARRAY_BUFFER)element_buffer=GLint(id);
+    if(buffer_changed)buffer_changed(target);
 }
 template<int A> static void APIENTRY bind_vertex_array(GLuint id){
     original_vertex_array[A](id);
@@ -90,6 +95,37 @@ template<int A> static void APIENTRY blend_func_separate(GLenum a,GLenum b,GLenu
 template<int A> static void APIENTRY blend_color(GLfloat r,GLfloat g,GLfloat b,GLfloat a){
     original_color[A](r,g,b,a);if(blend_color_changed)blend_color_changed();
 }
+
+// Uniform values and framebuffer attachments: every entry that can change them, core and extension names.
+static void told(GLint at,const GLfloat* f,const GLint* i,unsigned n){if(uniform_changed)uniform_changed(at,f,i,n);}
+#define UNIFORM_ENTRIES(X) \
+    X(1f,PFNGLUNIFORM1FPROC,(GLint l,GLfloat a),(l,a),const GLfloat v[]={a};told(l,v,nullptr,1);) \
+    X(2f,PFNGLUNIFORM2FPROC,(GLint l,GLfloat a,GLfloat b),(l,a,b),const GLfloat v[]={a,b};told(l,v,nullptr,2);) \
+    X(3f,PFNGLUNIFORM3FPROC,(GLint l,GLfloat a,GLfloat b,GLfloat c),(l,a,b,c),const GLfloat v[]={a,b,c};told(l,v,nullptr,3);) \
+    X(4f,PFNGLUNIFORM4FPROC,(GLint l,GLfloat a,GLfloat b,GLfloat c,GLfloat d),(l,a,b,c,d),const GLfloat v[]={a,b,c,d};told(l,v,nullptr,4);) \
+    X(1i,PFNGLUNIFORM1IPROC,(GLint l,GLint a),(l,a),const GLint v[]={a};told(l,nullptr,v,1);) \
+    X(2i,PFNGLUNIFORM2IPROC,(GLint l,GLint a,GLint b),(l,a,b),const GLint v[]={a,b};told(l,nullptr,v,2);) \
+    X(3i,PFNGLUNIFORM3IPROC,(GLint l,GLint a,GLint b,GLint c),(l,a,b,c),const GLint v[]={a,b,c};told(l,nullptr,v,3);) \
+    X(4i,PFNGLUNIFORM4IPROC,(GLint l,GLint a,GLint b,GLint c,GLint d),(l,a,b,c,d),const GLint v[]={a,b,c,d};told(l,nullptr,v,4);) \
+    X(1fv,PFNGLUNIFORM1FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-1,v,nullptr,1);) \
+    X(2fv,PFNGLUNIFORM2FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-1,v,nullptr,2);) \
+    X(3fv,PFNGLUNIFORM3FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-1,v,nullptr,3);) \
+    X(4fv,PFNGLUNIFORM4FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-1,v,nullptr,4);) \
+    X(1iv,PFNGLUNIFORM1IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-1,nullptr,v,1);) \
+    X(2iv,PFNGLUNIFORM2IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-1,nullptr,v,2);) \
+    X(3iv,PFNGLUNIFORM3IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-1,nullptr,v,3);) \
+    X(4iv,PFNGLUNIFORM4IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-1,nullptr,v,4);) \
+    X(Matrix2fv,PFNGLUNIFORMMATRIX2FVPROC,(GLint l,GLsizei n,GLboolean t,const GLfloat* v),(l,n,t,v),told(n==1&&!t?l:-1,v,nullptr,4);) \
+    X(Matrix3fv,PFNGLUNIFORMMATRIX3FVPROC,(GLint l,GLsizei n,GLboolean t,const GLfloat* v),(l,n,t,v),told(n==1&&!t?l:-1,v,nullptr,9);) \
+    X(Matrix4fv,PFNGLUNIFORMMATRIX4FVPROC,(GLint l,GLsizei n,GLboolean t,const GLfloat* v),(l,n,t,v),told(n==1&&!t?l:-1,v,nullptr,16);)
+#define UNIFORM_OBSERVER(name,type,params,args,...) static type original_uniform_##name[2]; \
+    template<int A> static void APIENTRY uniform_##name params{original_uniform_##name[A] args;__VA_ARGS__}
+UNIFORM_ENTRIES(UNIFORM_OBSERVER)
+#undef UNIFORM_OBSERVER
+static PFNGLFRAMEBUFFERTEXTURE2DPROC original_attach[2];
+template<int A> static void APIENTRY attach(GLenum a,GLenum b,GLenum c,GLuint d,GLint e){original_attach[A](a,b,c,d,e);if(attachment_changed)attachment_changed();}
+static PFNGLFRAMEBUFFERRENDERBUFFERPROC original_attach_buffer[2];
+template<int A> static void APIENTRY attach_buffer(GLenum a,GLenum b,GLenum c,GLuint d){original_attach_buffer[A](a,b,c,d);if(attachment_changed)attachment_changed();}
 
 // The GLEW table of the supported engines lies around the framebuffer
 // entries. Search a window of that size for exact entry values.
@@ -194,6 +230,14 @@ static void install(){
        !optional(low,high,"glStencilFuncSeparateATI",stencil_func_separate_ati,original_stencil_func_ati,planned)||
        !optional(low,high,"glActiveStencilFaceEXT",active_stencil_face,original_stencil_face,planned)||
        !optional(low,high,"glBindTextureEXT",bind_texture_ext,original_bind_texture_ext,planned))return;
+#define UNIFORM_LOCATE(name,...) if(!optional(low,high,"glUniform" #name,uniform_##name<0>,original_uniform_##name[0],planned)|| \
+        !optional(low,high,"glUniform" #name "ARB",uniform_##name<1>,original_uniform_##name[1],planned))return;
+    UNIFORM_ENTRIES(UNIFORM_LOCATE)
+#undef UNIFORM_LOCATE
+    if(!optional(low,high,"glFramebufferTexture2D",attach<0>,original_attach[0],planned)||
+       !optional(low,high,"glFramebufferTexture2DEXT",attach<1>,original_attach[1],planned)||
+       !optional(low,high,"glFramebufferRenderbuffer",attach_buffer<0>,original_attach_buffer[0],planned)||
+       !optional(low,high,"glFramebufferRenderbufferEXT",attach_buffer<1>,original_attach_buffer[1],planned))return;
     {
         const auto gen=reinterpret_cast<PFNGLGENTEXTURESEXTPROC>(wglGetProcAddress("glGenTexturesEXT"));
         const auto erase=reinterpret_cast<PFNGLDELETETEXTURESEXTPROC>(wglGetProcAddress("glDeleteTexturesEXT"));
