@@ -162,6 +162,9 @@ static unsigned sources=0,parity_ok=0,parity_fail=0;
 static double replay_seconds=0,presentation_seconds=0;static unsigned replay_count=0,presentation_count=0;
 // Time spent inside the system's own swap, where vertical sync waits for the screen.
 static double real_swap_seconds=0;
+// Where a battle's time goes, for the log: seconds since it was last written.
+struct BattleCost {double logic=0,redraw=0,list=0,draw=0,present=0,check=0,replay=0;unsigned ticks=0,frames=0,late=0,checks=0;};
+static BattleCost battle_cost;
 static double capture_seconds=0;static unsigned capture_count=0;
 static int width=0,height=0,stencil_bits=0;
 static int saved_interval=1;
@@ -2380,6 +2383,25 @@ static bool capture_start(Op* clear=nullptr) {
     }else demand(building.framebuffer_for_target.at(capture_target)==(GLuint)fbo,"texture used by multiple draw framebuffers");
     demand(building.ops.size()<MAX_OPS,"too many draw commands");return true;
 }
+// What the system says about a stretch of memory, asked once a frame for each: the answer covers a
+// whole region and costs the system a walk through all of it, and a battle asks about hundreds of
+// pages of the same few regions in every frame. Nothing is kept before the first frame.
+static unsigned memory_frame=0;
+static bool memory_region(uintptr_t at,MEMORY_BASIC_INFORMATION& info){
+    struct Kept {uintptr_t begin,end;MEMORY_BASIC_INFORMATION info;};
+    constexpr unsigned most=128;
+    thread_local Kept kept[most];thread_local unsigned count=0,next=0,last=0,frame=0;
+    if(frame!=memory_frame){frame=memory_frame;count=next=last=0;}
+    if(last<count&&at>=kept[last].begin&&at<kept[last].end){info=kept[last].info;return true;}
+    for(unsigned i=0;i<count;++i)if(at>=kept[i].begin&&at<kept[i].end){last=i;info=kept[i].info;return true;}
+    if(!VirtualQuery(reinterpret_cast<const void*>(at),&info,sizeof(info)))return false;
+    if(memory_frame&&info.State==MEM_COMMIT){
+        const auto begin=reinterpret_cast<uintptr_t>(info.BaseAddress);
+        kept[next]={begin,begin+info.RegionSize,info};next=(next+1)%most;count=std::min(count+1,most);
+
+    }
+    return true;
+}
 // Attributes in an interleaved draw often share one committed region.
 static bool readable(const void* pointer,size_t bytes,ReadableRegion* known=nullptr) {
     uintptr_t pos=reinterpret_cast<uintptr_t>(pointer);
@@ -2391,7 +2413,7 @@ static bool readable(const void* pointer,size_t bytes,ReadableRegion* known=null
             continue;
         }
         MEMORY_BASIC_INFORMATION info{};
-        if(!VirtualQuery(reinterpret_cast<const void*>(pos),&info,sizeof(info))||
+        if(!memory_region(pos,info)||
            info.State!=MEM_COMMIT||(info.Protect&(PAGE_GUARD|PAGE_NOACCESS)))return false;
         const auto begin=reinterpret_cast<uintptr_t>(info.BaseAddress);
         const auto next=begin+info.RegionSize;
@@ -3321,6 +3343,29 @@ static bool parity(){
     submit_parity_samples();
     return collect_parity();
 }
+// The check draws the whole scene once more and waits for the card to hand back a sample of it. On a
+// Steam Deck, where the processor and the card then wait for each other, that cost a battle its 60.
+// A battle is checked frame by frame while it opens and once a second from then on; a frame that does
+// not match brings the full check back. Everything else is checked as before.
+static bool checked_battle(int mode){
+    static unsigned matched=0,since=0;
+#ifdef GEO_QA_FULL
+    static const bool always=GetFileAttributesA("FF8_geometry_check_all.enabled")!=INVALID_FILE_ATTRIBUTES;
+    if(always)matched=0;
+#endif
+    if(mode!=3||previous.mode!=3||previous.w!=width||previous.h!=height)matched=0;
+    if(matched>=30&&++since<60)return true;
+    since=0;
+#ifdef GEO_NATIVE_CAPTURE
+    const double began=now();
+#endif
+    const bool ok=parity();
+#ifdef GEO_NATIVE_CAPTURE
+    if(mode==3){battle_cost.check+=now()-began;++battle_cost.checks;}
+#endif
+    matched=ok?matched+1:0;
+    return ok;
+}
 // The native samples and the wide candidate belong to this same game tick.
 // Submit the candidate while the GPU transfers the samples. Only commit it
 // after validation, so a rejected frame leaves the game's drawable intact.
@@ -3370,6 +3415,16 @@ static void stats(){static double last=0;static unsigned ps=0;
     char line[320];snprintf(line,sizeof(line),
         "source %.2f/s | parity pass %u fail %u\n",(sources-ps)/(t-last),parity_ok,parity_fail);
     write_stats(line);ps=sources;last=t;
+#ifdef GEO_NATIVE_CAPTURE
+    {auto& c=battle_cost;
+     if(c.frames){
+        const double f=1000./c.frames;
+        snprintf(line,sizeof(line),"battle ms/frame | poses %.2f | list %.2f | engine draw %.2f | present %.2f (check %.2f, picture %.2f) | game step %.2f a tick | %u ticks, %u frames, %u late, %u checked | chosen %d\n",
+            c.redraw*f,c.list*f,c.draw*f,c.present*f,c.check*f,c.replay*f,c.logic*1000/c.ticks,c.ticks,c.frames,c.late,c.checks,display_settings.fps_setting);
+        write_stats(line);
+     }
+     c={};}
+#endif
     {
         static unsigned reported_foreign=0;
         if(foreign_errors!=reported_foreign){
@@ -4088,6 +4143,7 @@ static void pace_check(double time,double interval,bool idle){
 static BOOL WINAPI swap_hook(HDC handle){
     if(inside||!wglGetCurrentContext()||(!loaded&&!initialize_gl())||
        GetCurrentThreadId()!=thread||wglGetCurrentContext()!=context)return real_swap(handle);
+    if(!++memory_frame)memory_frame=1;
     clear_foreign_errors("the frame end");
     texture_dump::frame_end();
     // What the sharp textures left pending would make the replay below give up on this frame.
@@ -4345,11 +4401,17 @@ static BOOL WINAPI swap_hook(HDC handle){
             // One endpoint per game swap. Keep the native wait and swap interval.
             if(measure_world&&pair){
                 native_endpoint=present_native_world();
-            }else if((display_settings.wide||(display_settings.atlas&&atlas_open)||(mode==3&&battle_phase_seen))&&parity()){
+            }else if((display_settings.wide||(display_settings.atlas&&atlas_open)||(mode==3&&battle_phase_seen))&&checked_battle(mode)){
                 // A battle the engine draws four times per tick is shown from its own draws in 4:3
                 // as well: three of the four pictures the game composes lack its menus and numbers.
                 add_battle_layer();
+#ifdef GEO_NATIVE_CAPTURE
+                const double replayed=now();
+#endif
                 replay(0,true);native_endpoint=true;
+#ifdef GEO_NATIVE_CAPTURE
+                battle_cost.replay+=now()-replayed;
+#endif
             }
         }
         if(deck_renderer){
