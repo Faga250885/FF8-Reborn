@@ -1,5 +1,5 @@
 #pragma once
-// The 60 FPS option: the game's own loops run at 60 ticks per second on the EFIGS engine.
+// The 60 FPS option: the game's own loops run at 60 ticks per second.
 // Nothing here creates or presents extra frames: the engine itself simulates and draws
 // every tick. The menu selects it (engine_rate::select); the stages below are what it sets,
 // and a marker file can fix them for testing (see load()).
@@ -27,16 +27,16 @@ static uint32_t last_frames=0,swap_frames=0;
 static unsigned logged=0,skipped=0,ran=0;
 static bool odd=false;
 static double travelled=0;static int32_t last_pos[3]{};static bool have_pos=false;
-// Host RVAs (EFIGS). Guest addresses are the original executable's.
-static constexpr uint32_t state_rva=0x18957b0;
-static constexpr uint32_t field_frames=0x1d9cdcc,speed_scale=0x1ce476a,others=0x1d9cf88,player_index=0x1cd8fd0;
-struct Site {uint32_t call,target;void(__cdecl*hook)(void*);void(__cdecl**original)(void*);};
+// Host RVAs, in the EFIGS and the Japanese build. Guest addresses are the original executable's.
+static constexpr Edition state_rva={0x18957b0,0x18a8798};
+static constexpr Edition field_frames={0x1d9cdcc,0x22a0eac},speed_scale={0x1ce476a,0x21ea702},others={0x1d9cf88,0x22a1068},player_index={0x1cd8fd0,0x21def68};
+struct Site {Edition call,target;void(__cdecl*hook)(void*);void(__cdecl**original)(void*);};
 static void (__cdecl *entities_original)(void*);
 static void (__cdecl *player_original)(void*);
 static void (__cdecl *clock_original)(void*);
 static void (__cdecl *fade_original)(void*);
 static void (__cdecl *pose_original)(void*);
-static constexpr uint32_t other_count=0x1d9d019,models=0x1dcb340;
+static constexpr Edition other_count={0x1d9d019,0x22a10f9},models={0x1dcb340,0x22cf420};
 static unsigned blended=0,blend_skips=0;
 static bool active(){return field&&stage>=2;}
 // A translated guest function returns by popping its return slot.
@@ -172,7 +172,7 @@ static void blend_keyframes(uint32_t table,std::vector<Patch>& patches){
         if(store(at,mix.data(),size)){patches.push_back({at,std::move(a)});++blended;} else ++blend_skips;
     }
 }
-static constexpr uint32_t world_models=0x25030d8;
+static constexpr Edition world_models={0x25030d8,0x2a071a8};
 static unsigned script_halves=0;
 static void __cdecl pose(void* cpu){
     static std::vector<Patch> patches;patches.clear();
@@ -247,17 +247,17 @@ static unsigned skips_refused=0,late_total=0,late_frames=0;
 static double span_logic=0,span_swap=0,span_hook=0,limiter_exit=0,swap_entry=0;
 struct SwapExit{~SwapExit(){if(test&&swap_entry>0)span_hook+=now()-swap_entry;}};static unsigned spans=0;
 static HANDLE pace_timer=nullptr;static double deadline=0,last_tick=0;
-static constexpr uint32_t frame_ms=0x1a78be0;
+static constexpr Edition frame_ms={0x1a78be0,0x1f7eb50};
 // The game's own presentation waits for the desktop compositor before every
 // swap (SDL's DwmFlush). Together with the pacer below that is two waits per
 // tick, and on a display that is not 60 Hz it rounds every tick up to the
 // next refresh. While this module paces the loop the compositor wait is
 // skipped; on a 60 Hz display it is kept and is itself the pace.
-static constexpr uint32_t compositor_flush_rva=0x1c94ed8;
+static constexpr Edition compositor_flush_rva={0x1c94ed8,0x1ca6a18};
 static HRESULT (WINAPI *compositor_flush_original)()=nullptr;
-static double paced_at=0;static bool display_paced=false;static unsigned flushes_skipped=0;
+static double paced_at=0;static unsigned flushes_skipped=0;
 static HRESULT WINAPI compositor_flush(){
-    if(paced_at>0&&now()-paced_at<.1&&!display_paced){++flushes_skipped;return 0;}
+    if(paced_at>0&&now()-paced_at<.1){++flushes_skipped;return 0;}
     return compositor_flush_original?compositor_flush_original():0;
 }
 static void own_compositor_flush(){
@@ -271,10 +271,6 @@ static void own_compositor_flush(){
 static double wait_frame(double rate){
     if(!pace_timer)pace_timer=CreateWaitableTimerExW(nullptr,nullptr,0x00000002,TIMER_MODIFY_STATE|SYNCHRONIZE);
     double period=1./rate;
-    // With vertical sync on a 60 Hz screen the display itself paces the ticks.
-    const double refresh=presentation_clock.refresh_period;
-    display_paced=stage<4&&saved_interval>0&&refresh>1./61&&refresh<1./59;
-    if(display_paced)period*=.97;
     double time=now();
     if(swap_entry>0){span_swap+=time-swap_entry;++spans;}
     if(deadline<=0||time-deadline>.1)deadline=time;
@@ -282,7 +278,7 @@ static double wait_frame(double rate){
     if(time>deadline){++skips_refused;++late_total;++late_frames;deadline=std::max(deadline,time-period);}
     else if(pace_timer){
         LARGE_INTEGER due;due.QuadPart=-(LONGLONG)std::max(1.,std::ceil((deadline-time)*1e7));
-        if(SetWaitableTimer(pace_timer,&due,0,nullptr,nullptr,FALSE))real_wait(pace_timer,INFINITE);
+        if(SetWaitableTimer(pace_timer,&due,0,nullptr,nullptr,FALSE))WaitForSingleObject(pace_timer,INFINITE);
         time=now();
     }
     limiter_exit=time;paced_at=time;
@@ -293,7 +289,7 @@ static double wait_frame(double rate){
 // While it is on, fields and the world map are lent back to that limiter (lend(), asked where each
 // frame ends): three times the game's own ticks, where 60 would need six times as many. A battle
 // stays here: each of its ticks, a third as long, is shown in one frame (engine_battle.h).
-static constexpr uint32_t booster_object_rva=0x178b684;
+static constexpr Edition booster_object_rva={0x178b684,0x179d1bc};
 static bool boosted(){
     if(!test)return false;
     auto slot=(BYTE**)((BYTE*)engine+booster_object_rva);
@@ -320,12 +316,12 @@ static void __cdecl limiter(void* cpu){
 // World-map systems that keep their original 30 Hz cadence: they run on the
 // original tick only. None of them draws.
 namespace sites {
-struct Gate {uint32_t call,target;};
+struct Gate {Edition call,target;};
 static const Gate world_gates[]={
-    {0x8bd10a,0x8d3720}, // 545480: roaming map objects
-    {0x8bd7ad,0x8f68e0}, // 54DAD0
-    {0x8bd82e,0x90eb70}, // 5531F0: animated textures
-    {0x8bec3e,0xd76320}, // 6519D0: steps walked (encounters, step counters)
+    {{0x8bd10a,0x8f7b8e},{0x8d3720,0x90dd60}}, // 545480: roaming map objects
+    {{0x8bd7ad,0x8f8236},{0x8f68e0,0x9304a0}}, // 54DAD0
+    {{0x8bd82e,0x8f82b7},{0x90eb70,0x948130}}, // 5531F0: animated textures
+    {{0x8bec3e,0x8f96aa},{0xd76320,0xdfaee0}}, // 6519D0: steps walked (encounters, step counters)
 };
 static void (__cdecl *original[std::size(world_gates)])(void*);static uint32_t last_result[std::size(world_gates)];
 template<int N> static void __cdecl hook(void* cpu){
@@ -354,7 +350,7 @@ static void add_gates(){
 // carried), so N ticks at 60 Hz cover what one original tick covered.
 // wrap: modulus of an angle (0 for plain numbers). limit: a larger change is
 // a jump (warp, wrap of the map) and is kept whole.
-struct Scaled {uint32_t address;int size,wrap,limit;int remainder=0;int64_t old=0;bool have=false;};
+struct Scaled {Edition address;int size,wrap,limit;int remainder=0;int64_t old=0;bool have=false;};
 static int64_t read_value(const Scaled& v,bool& ok){
     if(v.size==2){int16_t x=0;ok=native_pose::fetch(v.address,&x,2);return x;}
     int32_t x=0;ok=native_pose::fetch(v.address,&x,4);return x;
@@ -381,11 +377,11 @@ template<size_t N> static void scale(Scaled (&list)[N],int divisor,int skip=0){
 }
 // World map: the walker's position and heading, the camera, the walk cycle.
 static Scaled world_values[]={
-    {0x203ee80,4,0,4096},{0x203ee84,4,0,4096},{0x203ee88,4,0,1024},
-    {0x203fe52,2,4096,1024},{0x203ed02,2,4096,1024},
+    {{0x203ee80,0x2542f60},4,0,4096},{{0x203ee84,0x2542f64},4,0,4096},{{0x203ee88,0x2542f68},4,0,1024},
+    {{0x203fe52,0x2543f32},2,4096,1024},{{0x203ed02,0x2542de2},2,4096,1024},
     // 203ED00 (the camera's tilt) is not scaled here: the engine has already built the view from
     // the whole step, and half of one showed a frame of smeared ground. tilt_rate halves its steps.
-    {0x203fe3a,2,0,512},{0x203fe3c,4,0,2048},
+    {{0x203fe3a,0x2543f1a},2,0,512},{{0x203fe3c,0x2543f1c},4,0,2048},
 };
 static ModelClock world_clocks[32];
 static unsigned world_ticks=0;
@@ -399,23 +395,23 @@ static void (__cdecl *world_update_original)(void*);
 // The same for the change of view on a button or on boarding (tilt 16 a tick, distance 8, height 128
 // and the pull-back 512 a tick, each up to a mark it then lands on, never nearer than a step) and
 // for the tilt that follows the airship (32 a tick).
-struct TiltSite {uint32_t rva;BYTE expect[4];int at;BYTE slow;};
+struct TiltSite {Edition rva;BYTE expect[4];int at;BYTE slow;};
 static const TiltSite tilt_sites[]={
-    {0x924f9c,{0x66,0x83,0xc0,0x04},3,2},{0x924fce,{0x66,0x83,0xe8,0x06},3,3},{0x9250e6,{0x66,0x83,0xe8,0x06},3,3},
-    {0x925050,{0x6a,0x3c,0x68,0xe0},1,0x78},{0x9250c8,{0x6a,0x3c,0x68,0xe0},1,0x78},
-    {0x928d30,{0x66,0x83,0xe8,0x10},3,0x08},{0x928d64,{0x66,0x83,0xc0,0x10},3,0x08},
-    {0x928322,{0x83,0x46,0x08,0xf8},3,0xfc},{0x92834f,{0x83,0x46,0x08,0x08},3,0x04},
-    {0x9283aa,{0xc7,0x46,0x0c,0x80},3,0x40},
-    {0x928e4f,{0xbf,0x00,0x02,0x00},2,0x01},{0x928e60,{0x30,0x00,0xfe,0xff},2,0xff},
-    {0x9265e4,{0x66,0x83,0xc0,0x20},3,0x10},{0x926675,{0x66,0x83,0xe8,0x20},3,0x10},
+    {{0x924f9c,0x95e63e},{0x66,0x83,0xc0,0x04},3,2},{{0x924fce,0x95e670},{0x66,0x83,0xe8,0x06},3,3},{{0x9250e6,0x95e788},{0x66,0x83,0xe8,0x06},3,3},
+    {{0x925050,0x95e6f2},{0x6a,0x3c,0x68,0xe0},1,0x78},{{0x9250c8,0x95e76a},{0x6a,0x3c,0x68,0xe0},1,0x78},
+    {{0x928d30,0x962253},{0x66,0x83,0xe8,0x10},3,0x08},{{0x928d64,0x962287},{0x66,0x83,0xc0,0x10},3,0x08},
+    {{0x928322,0x96184f},{0x83,0x46,0x08,0xf8},3,0xfc},{{0x92834f,0x96187c},{0x83,0x46,0x08,0x08},3,0x04},
+    {{0x9283aa,0x9618d7},{0xc7,0x46,0x0c,0x80},3,0x40},
+    {{0x928e4f,0x962365},{0xbf,0x00,0x02,0x00},2,0x01},{{0x928e60,0x962376},{0x30,0x00,0xfe,0xff},2,0xff},
+    {{0x9265e4,0x95fc76},{0x66,0x83,0xc0,0x20},3,0x10},{{0x926675,0x95fd07},{0x66,0x83,0xe8,0x20},3,0x10},
 };
-static constexpr uint32_t tilt_wait=0x204dae0;   // what is left of the wait, in the units pushed above
+static constexpr Edition tilt_wait={0x204dae0,0x2551bc0};   // what is left of the wait, in the units pushed above
 static int tilt_state=-1;   // -1 not looked at, 0 the game's own steps, 1 halved, -2 not the code expected
 static void tilt_rate(bool halved){
     if(tilt_state==-2||tilt_state==(halved?1:0))return;
     auto base_address=(BYTE*)engine;
     if(tilt_state==-1){
-        for(const auto& site:tilt_sites)if(!readable(base_address+site.rva,4)||memcmp(base_address+site.rva,site.expect,4)){tilt_state=-2;log("world camera: tilt steps not found, left as they are\n");return;}
+        for(const auto& site:tilt_sites)if(!readable(base_address+site.rva,4)||memcmp(base_address+site.rva,site.expect,site.expect[0]==0x6a?3:4)){tilt_state=-2;log("world camera: tilt steps not found, left as they are\n");return;}
         tilt_state=0;if(!halved)return;
     }
     for(const auto& site:tilt_sites){
@@ -461,8 +457,8 @@ static bool swirl_now(){return battle_stage>=2&&encounter::stepped_at>0&&now()-e
 static constexpr int card_game_mode=8;
 static void __cdecl battle_limiter(void* cpu){
     enter(battle_loop,battle_stage==1?4:1);
-    // Triple Triad runs on this loop too, 15 times per second. It keeps the game's own limiter:
-    // the presentation path fills its in-between frames during that wait.
+    // Triple Triad runs on this loop too. It keeps the game's own limiter, which already shows
+    // sixty frames a second there.
     if(!battle_stage||game_mode()==card_game_mode){battle_limiter_original(cpu);deadline=0;return;}
     if(battle_stage>=2){
         // The draw hook paced this tick's four frames; a tick that drew
@@ -482,29 +478,29 @@ static void __cdecl world_clock(void* cpu){if(world_stage){guest_return(cpu);ret
 template<int N> static void __cdecl battle_clock(void* cpu){if(battle_stage==1){guest_return(cpu);return;}battle_clock_original[N](cpu);}
 static bool install(){
     const Site sites[]={
-        {0x289e99,0x863820,entities,&entities_original},
-        {0x28a44f,0x290770,player,&player_original},
-        {0x2713cd,0x271960,second_clock,&clock_original},
-        {0x271575,0x27a3e0,second_fade,&fade_original},
-        {0x87ceb6,0x88aab0,pose,&pose_original},
-        {0x2717f6,0x78bf0,limiter,&limiter_original},
-        {0x8baa9b,0x78bf0,world_limiter,&world_limiter_original},
-        {0x8ba89d,0x8bcb70,world_update,&world_update_original},
-        {0xd76e4c,0xd7f760,world_pose,&world_pose_original},
-        {0x929d71,0x78c40,world_frames,&world_frames_original},
-        {0x8ba7eb,0x271960,world_clock,&world_clock_original},
-        {0x2a2565,0x78bf0,battle_limiter,&battle_limiter_original},
-        {0x2a2025,0x271960,battle_clock<0>,&battle_clock_original[0]},
-        {0x2a202f,0x271960,battle_clock<1>,&battle_clock_original[1]},
-        {0x2a2039,0x271960,battle_clock<2>,&battle_clock_original[2]},
-        {0x7dc980,0x7dd150,battle::actor_draw,&battle::actor_draw_original},
-        {0x7d30c0,0x220650,battle::draw,&battle::draw_original},
-        {0x92ac9b,0x92add0,encounter::step<0>,&encounter::original[0]},
-        {0x92ac78,0x92cb90,encounter::step<1>,&encounter::original[1]},
-        {0x92b343,0x92b620,encounter::spin,&encounter::spin_original},
-        {0x92b20c,0x92bfb0,encounter::wipe,&encounter::wipe_original},
-        {0x92d148,0x92d1c0,encounter::flash,&encounter::flash_original},
-        {0x92cdce,0x101d90,encounter::color,&encounter::color_original},
+        {{0x289e99,0x295783},{0x863820,0x89de00},entities,&entities_original},
+        {{0x28a44f,0x295d40},{0x290770,0x29c400},player,&player_original},
+        {{0x2713cd,0x27bcad},{0x271960,0x27c2b0},second_clock,&clock_original},
+        {{0x271575,0x27be55},{0x27a3e0,0x285980},second_fade,&fade_original},
+        {{0x87ceb6,0x8b7456},{0x88aab0,0x8c5060},pose,&pose_original},
+        {{0x2717f6,0x27c0d6},{0x78bf0,0x727f0},limiter,&limiter_original},
+        {{0x8baa9b,0x8f558e},{0x78bf0,0x727f0},world_limiter,&world_limiter_original},
+        {{0x8ba89d,0x8f5391},{0x8bcb70,0x8f75e0},world_update,&world_update_original},
+        {{0xd76e4c,0xdfb9fc},{0xd7f760,0xe04310},world_pose,&world_pose_original},
+        {{0x929d71,0x96320a},{0x78c40,0x72770},world_frames,&world_frames_original},
+        {{0x8ba7eb,0x8f52df},{0x271960,0x27c2b0},world_clock,&world_clock_original},
+        {{0x2a2565,0x2aeaa5},{0x78bf0,0x727f0},battle_limiter,&battle_limiter_original},
+        {{0x2a2025,0x2ae565},{0x271960,0x27c2b0},battle_clock<0>,&battle_clock_original[0]},
+        {{0x2a202f,0x2ae56f},{0x271960,0x27c2b0},battle_clock<1>,&battle_clock_original[1]},
+        {{0x2a2039,0x2ae579},{0x271960,0x27c2b0},battle_clock<2>,&battle_clock_original[2]},
+        {{0x7dc980,0x816eb0},{0x7dd150,0x817680},battle::actor_draw,&battle::actor_draw_original},
+        {{0x7d30c0,0x80d5f0},{0x220650,0x2212d0},battle::draw,&battle::draw_original},
+        {{0x92ac9b,0x96409b},{0x92add0,0x9641d0},encounter::step<0>,&encounter::original[0]},
+        {{0x92ac78,0x964078},{0x92cb90,0x965f90},encounter::step<1>,&encounter::original[1]},
+        {{0x92b343,0x964743},{0x92b620,0x964a20},encounter::spin,&encounter::spin_original},
+        {{0x92b20c,0x96460c},{0x92bfb0,0x9653b0},encounter::wipe,&encounter::wipe_original},
+        {{0x92d148,0x966548},{0x92d1c0,0x9665c0},encounter::flash,&encounter::flash_original},
+        {{0x92cdce,0x9661ce},{0x101d90,0x102ab0},encounter::color,&encounter::color_original},
     };
     auto base_address=(BYTE*)engine;
     for(const auto& site:sites){
@@ -562,9 +558,8 @@ static bool lend(bool on){
     log(on?"engine pace: the game's speed-up is on, its own limiter paces fields and the world map\n":"engine pace: the game's speed-up is off\n");
     return rate==60;
 }
-static bool running(){return test&&stage>=3&&world_stage>=2&&battle_stage>=2;}
 static void load(){
-    test=engine&&engine_layout==&engine_layouts[0];
+    test=engine!=nullptr;
     stats=GetFileAttributesA("FF8_geometry_engine60_stats.enabled")!=INVALID_FILE_ATTRIBUTES;
     HANDLE file=CreateFileA("FF8_geometry_engine60.enabled",GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
     if(file!=INVALID_HANDLE_VALUE){
@@ -574,7 +569,7 @@ static void load(){
     const bool hooks=test&&install();
     if(!hooks){test=false;stage=world_stage=battle_stage=0;}
     if(hooks)sites::add_gates();
-    char line[128];snprintf(line,sizeof(line),"Engine rate: %s%s\n",hooks?"available":engine&&engine_layout!=&engine_layouts[0]?"not available on this build of the game":"not available",fixed?" (stages fixed by marker)":"");log(line);
+    char line[128];snprintf(line,sizeof(line),"Engine rate: %s%s\n",hooks?"available":"not available",fixed?" (stages fixed by marker)":"");log(line);
 }
 static void tick(int mode,double time){
     if(!test||!engine)return;
@@ -582,7 +577,7 @@ static void tick(int mode,double time){
     if(stats){static std::unordered_map<int,int> seen;if(seen[mode]<2){++seen[mode];void* frames[24];const USHORT n=RtlCaptureStackBackTrace(0,24,frames,nullptr);
         char line[400];int at=snprintf(line,sizeof(line),"engine swap trace mode %d:",mode);
         for(USHORT i=0;i<n&&at<380;++i){const uintptr_t a=(uintptr_t)frames[i],b=(uintptr_t)engine;
-            at+=snprintf(line+at,sizeof(line)-at,a>=b&&a<b+0x1df4000?" E+%x":" %x",(unsigned)(a>=b&&a<b+0x1df4000?a-b:a));}
+            at+=snprintf(line+at,sizeof(line)-at,a>=b&&a<b+engine_layout->image_size?" E+%x":" %x",(unsigned)(a>=b&&a<b+engine_layout->image_size?a-b:a));}
         snprintf(line+at,sizeof(line)-at,"\n");log(line);}}
     if(stats){static double since=0;static unsigned count=0;static int last_mode=-1;++count;
         if(time-since>=1.||mode!=last_mode){

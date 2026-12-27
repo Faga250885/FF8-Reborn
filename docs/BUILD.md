@@ -41,10 +41,6 @@ The download keeps its place in `FF8_texhd.download` next to the game and the un
 
 To test without GitHub, build with `-DGEO_TEXTURE_TEST_ORIGIN`: that build reads the list and the pieces over plain HTTP from `127.0.0.1` on the port in the environment variable `FF8_TEXTURE_TEST_PORT`, at the same paths. Never ship that build.
 
-## Troubleshooting a Steam Deck black flash
-
-For a pre-display trace of battle interpolation, close FFVIII and create an empty file named `FF8_geometry_output_probe.enabled` next to `FFVIII.exe`. With **30 FPS** selected, the Deck renderer samples small regions of completed battle frames before presentation. Reproduce the flash, close FFVIII and look for `Deck dark output` in `FF8_geometry.log`. Each entry identifies the scene, tick and drawing pass. Gamescope and the physical display process the image after this point. Remove the marker after testing to disable sampling.
-
 ## Steam Deck regression tests
 
 The Deck DLL targets the Zen 2 CPU in both Deck models and disables floating-point contraction to preserve the camera calculations. To run the regression tests, open PowerShell at the repository root and set `$GlewInclude` to the GLEW include directory used for the renderer build.
