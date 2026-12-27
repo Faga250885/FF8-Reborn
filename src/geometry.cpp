@@ -103,8 +103,8 @@ struct DisplaySettings {
     RetroSettings retro;
     // Earlier versions also stored 90, 120 or -1 (follow the display).
     static constexpr int known_rate(int setting){return !setting||setting==30?setting:60;}
-    // 60 is still experimental on the Steam Deck.
-    static constexpr int default_fps=steam_deck?30:60;
+    // What the player picks stays: nothing in the mod changes it.
+    static constexpr int default_fps=60;
     void select_fps(int setting){
         fps_setting=known_rate(setting);
         engine=fps_setting&&engine_ready;
@@ -3116,6 +3116,7 @@ static bool begin_retro_frame(HDC handle,int& w,int& h,unsigned* drawn_notice=nu
     unsigned offered=0;
 #ifdef GEO_NATIVE_CAPTURE
     mod_update::on_first_present();
+    if(mod_update::take_reminder())update_notice::lifetime.again();
     texture_pack::on_first_present();
     offered=mod_update::available_build();
 #endif
@@ -4048,98 +4049,6 @@ static bool present_encounter(int w,int h,int lines){
          int(std::lround(h*(480-lines)/960.)),0,(w-fit)/2);
     return true;
 }
-#include "native_pace_guard.h"
-static NativePaceGuard pace_guard;
-// Settings the guard replaced in memory only. The INI keeps the user's choice.
-static struct PaceRestore {int fps_setting=0;bool wide=false,atlas=false,held=false;} pace_restore;
-// What the guard has taken away: 1 the engine's 60 FPS, 2 the widescreen picture and the map too.
-static int pace_level=0,pace_scene_level[4]{};
-static bool pace_original_selected(){
-    return !display_settings.fps_setting&&!display_settings.wide&&!display_settings.atlas;
-}
-static void pace_take(int level){
-    if(!pace_restore.held)pace_restore={display_settings.fps_setting,display_settings.wide,display_settings.atlas,true};
-    display_settings.select_fps(0);
-    if(level>=2){display_settings.wide=false;display_settings.atlas=false;}
-    pace_level=level;
-}
-static void pace_give(){
-    if(pace_restore.held){
-        display_settings.select_fps(pace_restore.fps_setting);
-        display_settings.wide=pace_restore.wide;display_settings.atlas=pace_restore.atlas;
-        pace_restore.held=false;
-    }
-    pace_level=0;
-}
-// The engine's own pacer ran within the last tenth of a second: this frame is one of its 60.
-// Menus and loading screens inside a gameplay mode keep the game's own timing.
-static bool engine_pacing(double time){
-#ifdef GEO_NATIVE_CAPTURE
-    return display_settings.engine&&engine_rate::paced_at>0&&time-engine_rate::paced_at<.1;
-#else
-    (void)time;return false;
-#endif
-}
-static void pace_check(double time,double interval,bool idle){
-    static int last_mode=-1;
-    const int mode=game_mode();
-    if(pace_restore.held&&(display_settings.fps_setting||(pace_level>=2&&(display_settings.wide||display_settings.atlas)))){
-        // The user picked new settings in F8. Keep them and watch again.
-        pace_restore.held=false;pace_level=0;pace_guard.restart(time);
-        log("native pace guard: new settings selected, watching engine ticks again\n");
-    }
-    pace_guard.fast=engine_pacing(time);
-    static const char* const scene_names[]={"","field","world map","battle"};
-    switch(pace_guard.scene(mode,time)){
-    case NativePaceGuard::Event::enter:{
-        // This kind of scene was too heavy earlier in the session.
-        pace_take(pace_scene_level[mode]?pace_scene_level[mode]:2);pace_guard.fast=false;
-        char line[160];snprintf(line,sizeof(line),"native pace guard: %s uses %s; selected settings return in other scenes\n",scene_names[mode],pace_level>=2?"the original presentation":"the game's own frame rate");
-        log(line);last_mode=mode;return;
-    }
-    case NativePaceGuard::Event::leave:{
-        pace_give();pace_guard.fast=engine_pacing(time);
-        char line[160];snprintf(line,sizeof(line),"native pace guard: %s uses the selected settings again\n",scene_names[mode]);
-        log(line);last_mode=mode;return;
-    }
-    default:break;
-    }
-    bool active=enabled&&!pace_original_selected();
-    bool eligible=mode==last_mode&&!current.field_movie&&!retro_panel::is_open()&&!idle;
-    last_mode=mode;
-#ifdef GEO_NATIVE_CAPTURE
-    // With the game's own speed-up on, the ticks are a third as long on purpose: nothing to judge, and
-    // what was counted before it does not stand for what comes after.
-    if(engine_rate::boosted())active=eligible=false;
-    // A battle tick shown in two frames or in one is on time at that pace (engine_battle.h).
-    if(mode==3&&pace_guard.fast)interval*=engine_rate::battle::showing/4.;
-#endif
-    const auto event=pace_guard.observe(mode,interval,time,active,eligible);
-    if(event==NativePaceGuard::Event::none)return;
-    char line[220];
-    if(event==NativePaceGuard::Event::probe){
-        const int fps_setting=display_settings.fps_setting;const bool wide=display_settings.wide;
-        // The engine's 60 goes first: the widescreen picture stays if that was the whole cost.
-        // At 30 that is only a battle: fields and the world map already run at the game's own rate.
-        pace_take(display_settings.engine&&(fps_setting==60||mode==3)?1:2);pace_guard.fast=false;
-        snprintf(line,sizeof(line),"native pace guard: %.0f%% of engine ticks late (%u ticks, mean %.1f ms, mode %d, FPS setting %d, wide %d); testing %s\n",
-                 100*pace_guard.late_share,pace_guard.measured_ticks,1000*pace_guard.measured_average,mode,fps_setting,wide,pace_level>=2?"original presentation":"the game's own frame rate");
-    }else if(event==NativePaceGuard::Event::suspend){
-        if(NativePaceGuard::gameplay(pace_guard.probe_mode))pace_scene_level[pace_guard.probe_mode]=pace_level;
-        snprintf(line,sizeof(line),pace_level>=2?"native pace guard: engine on time without mod work (%.0f%% late); original FPS and 4:3 kept in this kind of scene, F8 selects again\n":
-                 "native pace guard: engine on time at its own frame rate (%.0f%% late); it is kept in this kind of scene, F8 selects again\n",
-                 100*pace_guard.late_share);
-    }else if(pace_level==1&&!deck_renderer&&pace_guard.late_share>=.5&&(display_settings.wide||display_settings.atlas)){
-        // Still late at the game's own frame rate: the rest of the mod's work is measured next.
-        pace_take(2);pace_guard.probe_again(time);
-        snprintf(line,sizeof(line),"native pace guard: still late at the game's own frame rate (%.0f%% late); testing original presentation\n",100*pace_guard.late_share);
-    }else{
-        pace_give();pace_guard.fast=engine_pacing(time);
-        snprintf(line,sizeof(line),"native pace guard: engine still late without mod work (%.0f%% late); selected settings restored\n",
-                 100*pace_guard.late_share);
-    }
-    log(line);
-}
 static BOOL WINAPI swap_hook(HDC handle){
     if(inside||!wglGetCurrentContext()||(!loaded&&!initialize_gl())||
        GetCurrentThreadId()!=thread||wglGetCurrentContext()!=context)return real_swap(handle);
@@ -4166,14 +4075,6 @@ static BOOL WINAPI swap_hook(HDC handle){
     // world map are that limiter's again (engine_rate.h).
     engine_rate::lend(engine_rate::boosted());
 #endif
-    if(display_settings.engine_ready){
-        // A battle that is loading draws nothing and keeps the game's own 15 ticks.
-        bool idle=false;
-#ifdef GEO_NATIVE_CAPTURE
-        idle=display_settings.engine&&game_mode()==3&&!engine_rate::battle::phase;
-#endif
-        const double time=now();pace_check(time,last_swap?time-last_swap:0,idle);
-    }
     if(accessibility_test)test_input_poll();
     double t=now(),dt=last_swap?t-last_swap:0;last_swap=t;sources++;
     bool native_endpoint=false,published=false,native_scaled=false;

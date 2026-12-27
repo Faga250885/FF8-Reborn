@@ -30,6 +30,25 @@ int main(){
     assert(life.opacity(0,100)==0&&!life.presented(0,100));
     assert(life.opacity(second,101)==1&&life.presented(second,101)&&!life.presented(second,102));
     assert(life.opacity(second,112)==.5f&&life.opacity(second,113)==0);
+    life.again();
+    assert(life.opacity(second,200)==1&&life.presented(second,200)&&!life.presented(second,201));
+    assert(life.opacity(second,213)==0);
+    {   // The half-hourly check.
+        using namespace mod_update;
+        checked_at=1000;
+        assert(!recheck_due(1000+30*60-1)&&recheck_due(1000+30*60));
+        for(auto s:{update_checking,update_downloading,update_verifying,update_saving,update_ready}){say(s,L"");assert(!recheck_due(9999));}
+        for(auto s:{update_idle,update_current,update_error,update_available}){say(s,L"");assert(recheck_due(9999));}
+        recheck=recheck_running;assert(!recheck_due(9999));settle_recheck();assert(recheck==recheck_running&&!take_reminder());
+        say(update_current,L"");recheck=recheck_done;settle_recheck();
+        assert(recheck==recheck_none&&status()==update_current&&!take_reminder());
+        recheck_found={second,"v9.9.9",std::string(64,'a')};recheck=recheck_new;settle_recheck();
+        assert(recheck==recheck_none&&available_build()==second&&available_version()==L"v9.9.9"&&take_reminder()&&!take_reminder());
+        // A download under way keeps the release it started with.
+        say(update_downloading,L"");recheck_found={second+1,"v9.9.10",std::string(64,'b')};recheck=recheck_new;settle_recheck();
+        assert(recheck==recheck_none&&status()==update_downloading&&offered.build==second&&!take_reminder());
+        offered={};say(update_idle,L"");
+    }
     QuickFilterNotice preview;
     preview.show(8,10000);
     assert(preview.opacity(12000)==1.f&&preview.opacity(12250)==.5f);
