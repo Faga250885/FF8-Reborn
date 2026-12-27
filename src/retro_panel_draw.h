@@ -216,10 +216,8 @@ static std::wstring texture_help(const TextureView& view){
 static void draw_display(Canvas& c,int selected,retro_panel::UpdateState update,UpdateMeter meter,const std::wstring& available){
     using namespace retro_panel;
     const wchar_t* counter_sizes[]={menu_locale::text(L"Off"),menu_locale::text(L"Small"),menu_locale::text(L"Medium"),menu_locale::text(L"Large")};
-    // On the Steam Deck the value says which one to pick.
     const int rate=display_settings.fps_setting;
-    const wchar_t* fps=menu_locale::text(!rate?L"Original":rate==30?(steam_deck?L"30 FPS (recommended)":L"30 FPS"):
-                                         steam_deck?L"60 FPS (experimental)":L"60 FPS");
+    const wchar_t* fps=menu_locale::text(!rate?L"Original":rate==30?L"30 FPS":L"60 FPS");
     const wchar_t* labels[]={menu_locale::text(L"Full-screen map"),menu_locale::text(L"Aspect ratio"),menu_locale::text(L"Frame rate"),menu_locale::text(L"Blurred sidebars"),menu_locale::text(L"FPS counter")};
     const wchar_t* values[]={display_settings.atlas?L"Reborn":menu_locale::text(L"Original"),display_settings.wide?menu_locale::text(L"Widescreen"):menu_locale::text(L"Original (4:3)"),
         fps,display_settings.field_sides?menu_locale::text(L"On"):menu_locale::text(L"Off"),counter_sizes[display_settings.fps_counter]};
@@ -352,8 +350,7 @@ static std::wstring help(int selected,const RetroSettings& s,retro_panel::Update
         case MenuShortcut:case PreviousFilterShortcut:case NextFilterShortcut:
             return menu_locale::text(L"Enter / A records a shortcut. Left restores its default.");
         case Aspect:return menu_locale::text(L"Set the game screen format.");
-        case FPS:return menu_locale::text(steam_deck?L"30 FPS is the stable choice on Steam Deck. 60 FPS is experimental.":
-                                                        L"Original keeps the game's own rate: 15 FPS in battles, 30 elsewhere.");
+        case FPS:return menu_locale::text(L"Original keeps the game's own rate: 15 FPS in battles, 30 elsewhere.");
         case BattleMenus:return menu_locale::text(display_settings.wide?L"Commands and HP at the screen edges, or in the middle as in the original.":L"Needs the widescreen aspect ratio.");
         case GeneralMenus:return menu_locale::text(display_settings.wide?L"Main menu, items, shops, results, title and small map.":L"Needs the widescreen aspect ratio.");
         case Map:return menu_locale::text(L"Choose the artwork for the full-screen map.");

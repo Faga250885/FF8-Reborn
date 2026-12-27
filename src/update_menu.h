@@ -1,4 +1,5 @@
-// The first game presentation starts a background feed check. Downloading
+// The first game presentation starts a background feed check, and a quiet one
+// follows every half hour for as long as the game is open. Downloading
 // and staging an offered build require an explicit action in the panel.
 namespace mod_update {
 using State=retro_panel::UpdateState;
@@ -90,26 +91,72 @@ static std::vector<unsigned char> fetch(const wchar_t* host,const std::wstring& 
     return result;
 }
 
+static update_feed::Release latest_release(){
+    const auto bytes=fetch(L"raw.githubusercontent.com",
+        L"/Faga250885/FF8-Reborn/main/updates/"+wide(update_version::channel)+L".txt",512);
+    update_feed::Release latest;
+    if(!update_feed::parse({reinterpret_cast<const char*>(bytes.data()),bytes.size()},update_version::channel,latest))
+        throw std::runtime_error("Invalid release information");
+    return latest;
+}
+static void offer(update_feed::Release latest){
+    offered=std::move(latest);
+    const auto tag=wide(offered.tag);
+    AcquireSRWLockExclusive(&detail_lock);
+    lstrcpynW(available_tag,tag.c_str(),33);
+    ReleaseSRWLockExclusive(&detail_lock);
+    say(retro_panel::update_available,wide(update_version::tag)+L"  →  "+tag);
+}
+
+// The half-hourly check. Its worker only leaves what it found in recheck_found; the game thread,
+// the one that starts manual checks and downloads, takes it when neither is under way. Nothing is
+// shown while it looks, nor when there is no connection or nothing new.
+constexpr double recheck_every=30*60;
+enum Recheck { recheck_none, recheck_running, recheck_new, recheck_done };
+static std::atomic<int> recheck{recheck_none};
+static update_feed::Release recheck_found;
+static double checked_at=0;
+static double seconds(){return GetTickCount64()/1000.;}
+static bool remind=false;
+static unsigned recheck_newer_than=update_version::build;
+static DWORD WINAPI recheck_work(void*){
+    int result=recheck_done;
+    try{
+        auto latest=latest_release();
+        if(latest.build>recheck_newer_than){recheck_found=std::move(latest);result=recheck_new;}
+    }catch(const std::exception& error){
+        log("Update recheck: ");log(error.what());log("\n");
+    }catch(...){}
+    recheck.store(result,std::memory_order_release);
+    return 0;
+}
+static bool between_updates(){
+    const State s=status();
+    return s==retro_panel::update_idle||s==retro_panel::update_current||s==retro_panel::update_error||s==retro_panel::update_available;
+}
+static void settle_recheck(){
+    const int result=recheck.load(std::memory_order_acquire);
+    if(result!=recheck_new&&result!=recheck_done)return;
+    if(result==recheck_new&&between_updates()){offer(std::move(recheck_found));remind=true;}
+    recheck.store(recheck_none,std::memory_order_relaxed);
+}
+static bool recheck_due(double time,double every=recheck_every){
+    return time-checked_at>=every&&recheck.load(std::memory_order_acquire)==recheck_none&&between_updates();
+}
+// True once for each recheck that found a release: its notice and cue are given again.
+static bool take_reminder(){const bool now_due=remind;remind=false;return now_due;}
+
 static DWORD WINAPI work(void*){
     try{
         if(status()==retro_panel::update_checking){
             if(update_slots::pending(renderer,update_version::channel,update_version::build)){
                 say(retro_panel::update_ready,menu_locale::text(L"Reopen FFVIII to use your update."));return 0;
             }
-            const auto bytes=fetch(L"raw.githubusercontent.com",
-                L"/Faga250885/FF8-Reborn/main/updates/"+wide(update_version::channel)+L".txt",512);
-            update_feed::Release latest;
-            if(!update_feed::parse({reinterpret_cast<const char*>(bytes.data()),bytes.size()},update_version::channel,latest))
-                throw std::runtime_error("Invalid release information");
+            auto latest=latest_release();
             if(latest.build<=update_version::build){
                 say(retro_panel::update_current,menu_locale::text(L"Installed: ")+wide(update_version::tag));return 0;
             }
-            offered=std::move(latest);
-            const auto tag=wide(offered.tag);
-            AcquireSRWLockExclusive(&detail_lock);
-            lstrcpynW(available_tag,tag.c_str(),33);
-            ReleaseSRWLockExclusive(&detail_lock);
-            say(retro_panel::update_available,wide(update_version::tag)+L"  →  "+wide(offered.tag));
+            offer(std::move(latest));
         }else{
             const std::wstring path=L"/Faga250885/FF8-Reborn/releases/download/"+wide(offered.tag)+
                 L"/FF8-Reborn-"+wide(update_version::channel)+L".dll";
@@ -139,6 +186,7 @@ static void action(){
         AcquireSRWLockExclusive(&detail_lock);
         available_tag[0]=0;
         ReleaseSRWLockExclusive(&detail_lock);
+        checked_at=seconds();
         say(retro_panel::update_checking,menu_locale::text(L"Checking GitHub for updates…"));
     }
     else return;
@@ -164,7 +212,22 @@ static void on_first_present(){
     if(!renderer)return;
     if(!startup_checked){
         startup_checked=true;
+        checked_at=seconds();
         if(status()==retro_panel::update_idle)action();
+    }
+    double every=recheck_every;
+#ifdef GEO_QA_FULL
+    // Test builds only: seconds between checks, with any published release taken as new.
+    static const double test_every=[](){double s=0;if(FILE* f=fopen("FF8_geometry_recheck_test.enabled","r")){if(fscanf(f,"%lf",&s)!=1||s<=0)s=20;fclose(f);recheck_newer_than=1;}return s;}();
+    if(test_every>0)every=test_every;
+#endif
+    settle_recheck();
+    if(recheck_due(seconds(),every)){
+        checked_at=seconds();
+        recheck.store(recheck_running,std::memory_order_relaxed);
+        HANDLE worker=CreateThread(nullptr,0,recheck_work,nullptr,0,nullptr);
+        if(worker)CloseHandle(worker);
+        else recheck.store(recheck_none,std::memory_order_relaxed);
     }
     // The worker never touches window focus. Offer once on the updater row,
     // after staging has finished and the menu is ready to accept a choice.
