@@ -847,8 +847,6 @@ static void invalidate_texture(GLenum target){
 // else is in the game's video memory.
 static bool native_texture_filter(GLuint program);
 static GLint tracked_program();
-static int current_field_id();      // the field the game is in, or -1 (defined with the engine's layout)
-static bool current_scene_is_field();
 // The mod gives one of the game's textures another image.
 static void mod_tex_image(GLenum target,GLint level,GLint format,GLsizei w,GLsizei h,GLint border,GLenum pixels,GLenum type,const void* data){
     forget_target_texture(active_binding());real_tex_image(target,level,format,w,h,border,pixels,type,data);
@@ -1831,7 +1829,6 @@ static void hd_again_parts(){
 // Once a frame, at its end: the switch is taken up even while the game uploads nothing.
 static void frame_end(){
     hd_sync();
-    bg::frame();
     if(!hd_redo)return;
     GLint pbo=0,pack=0;glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);
     if(pbo||pack)return;                                    // tried again at the next frame's end
@@ -3023,8 +3020,30 @@ static void initialize_capture_observers(){
     log(observed);
 }
 #include "infirmary/presentation.h"
-static int current_field_id(){return infirmary::field_id();}
-static bool current_scene_is_field(){return current.mode==1;}
+// A field exit writes the destination ID before the outgoing field fades.
+// This is a rendering decision only. Scripts and movement keep the live ID.
+namespace field_background {
+static constexpr Edition previous_id={0x1ce4880,0x21ea818};
+static constexpr Edition phase={0x1ce4a64,0x21ea9fc};
+static constexpr Edition fade={0x1cdc74c,0x21e26e4};
+static int displayed(const Frame& f,int live,int resident){
+    if(f.field_movie||f.opening!=Frame::Opening::none)return -1;
+    const bool travel=f.layout()==1&&f.travel!=Frame::Travel::none;
+    if(f.mode!=1&&!travel)return -1;
+    // A transition may have nothing but a final copy of the field, with
+    // the mode word already cleared. Keep the canvas at its existing size.
+    if(travel&&f.travel==Frame::Travel::fade&&(f.mode!=1||live<0))return resident;
+#ifdef GEO_NATIVE_CAPTURE
+    if(resident>=0&&live!=resident){
+        uint16_t from=0;uint32_t stage=0;uint8_t direction=0;
+        if(native_pose::fetch(fade,&direction,sizeof(direction))&&direction==1&&
+           native_pose::fetch(phase,&stage,sizeof(stage))&&stage==6&&
+           native_pose::fetch(previous_id,&from,sizeof(from))&&from==resident)return resident;
+    }
+#endif
+    return live;
+}
+}
 #include "field_blur.h"
 #include "replay_seed.h"
 #include "vertex_stream_policy.h"
@@ -4557,6 +4576,12 @@ static BOOL WINAPI swap_hook(HDC handle){
             native_scaled=present_native_layout(current,WideView(current,true));
         }
         catch(const std::exception& e){log(e.what());log("\n");}
+    }
+    // Retire the old pages only after the last replay that can sample them.
+    // Use the resolved layout for this swap together with this swap's ID.
+    if(published){
+        texture_dump::bg::frame(field_background::displayed(current,infirmary::field_id(),texture_dump::bg::field_now));
+        clear_foreign_errors("the background textures");
     }
     BOOL result=TRUE;
     const double layout_seconds=deck_renderer?now()-t:0;
