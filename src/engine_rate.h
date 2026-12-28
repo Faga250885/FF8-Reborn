@@ -30,7 +30,10 @@ static double travelled=0;static int32_t last_pos[3]{};static bool have_pos=fals
 // Host RVAs, in the EFIGS and the Japanese build. Guest addresses are the original executable's.
 static constexpr Edition state_rva={0x18957b0,0x18a8798};
 static constexpr Edition field_frames={0x1d9cdcc,0x22a0eac},speed_scale={0x1ce476a,0x21ea702},others={0x1d9cf88,0x22a1068},player_index={0x1cd8fd0,0x21def68};
-struct Site {Edition call,target;void(__cdecl*hook)(void*);void(__cdecl**original)(void*);};
+template<class Function,class Address=uint32_t> struct CallSite {Address call,target;Function hook;Function* original;};
+using Site=CallSite<void(__cdecl*)(void*)>;
+using EditionSite=CallSite<void(__cdecl*)(void*),Edition>;
+static bool efigs(){return engine_layout==&engine_layouts[0];}
 static void (__cdecl *entities_original)(void*);
 static void (__cdecl *player_original)(void*);
 static void (__cdecl *clock_original)(void*);
@@ -75,10 +78,7 @@ static void step_the_rest(){
     for(unsigned i=0;i<count;++i)if(full_step[i]&1)
         if(auto step=(int16_t*)native_pose::writable_guest(list+i*0x264+0x208,2))if(*step==full_step[i]/2)*step=int16_t(full_step[i]-full_step[i]/2);
 }
-// Movement the engine applies every tick (the player's own, and every walk a
-// script started) is scaled by one global. While the field runs at 60 ticks
-// it holds half of what the game set, so those walks cover half a step per
-// tick; a script that sets it again is halved again after its pass.
+// Keep the original scale-based correction on JP, whose field routines differ.
 static int16_t scale_full=0,scale_seen=0;static bool scale_halved=false;
 static void restore_scale(){
     if(!scale_halved)return;scale_halved=false;
@@ -103,38 +103,72 @@ static void halve_scale(bool entering){
 static void keep_scale_halved(bool entering){
     if(!scale_halved||!native_pose::fetch(speed_scale,&scale_seen,2)||scale_seen!=scale_full/2)halve_scale(entering);
 }
-// An animation the script pass advanced by one keyframe is shown half a
-// keyframe further on the tick in between.
-static uint16_t script_before[32],script_after[32];static bool script_advanced[32];
-static void script_positions(uint16_t* into){
+// MSPEED writes both actor speeds directly, even long after the field loaded.
+// Keep them and the global scale in native units for scripts and animation.
+// Only reads that consume distance on every field tick need a half step.
+namespace field_movement {
+using ReadSpeed=int16_t(__cdecl*)(uint32_t);
+static ReadSpeed original=nullptr;
+static int16_t __cdecl step(uint32_t address){
+    const int speed=original(address);
+    if(!active())return int16_t(speed);
+    // All consumers on a tick must agree. Complementary halves preserve odd
+    // signed values over two ticks, including a speed of just one.
+    return int16_t(odd ? speed-speed/2 : speed/2);
+}
+static constexpr CallSite<ReadSpeed> sites[]={
+    {0x294a6b,0x4ec50,step,&original}, // NPC distance-to-target check
+    {0x2963e7,0x4ec50,step,&original}, // X displacement, player and NPCs
+    {0x29641f,0x4ec50,step,&original}, // Y displacement
+    {0x29fd24,0x4ec50,step,&original}, // player's encounter distance
+};
+}
+// Index by model slot. A new clip or actor can reuse a slot with a cursor
+// exactly one frame past the previous one. That is not a continuous step.
+struct ScriptPose {
+    uint32_t actor,model,data;
+    uint16_t position;
+};
+static ScriptPose script_before[32],script_after[32];
+static void script_positions(ScriptPose* into){
+    std::fill_n(into,32,ScriptPose{});
     uint32_t list=0;const unsigned count=entity_count(list);
-    for(unsigned i=0;i<32;++i){
-        into[i]=0xffff;uint8_t slot=0;uint32_t model=0;
-        if(i<count&&native_pose::fetch(list+i*0x264+0x256,&slot,1)&&slot<32&&native_pose::fetch(models+4u*slot,&model,4)&&model)
-            native_pose::fetch(model+0x52,&into[i],2);
+    for(unsigned i=0;i<count;++i){
+        uint8_t slot=0;ScriptPose p{list+i*0x264};
+        if(native_pose::fetch(p.actor+0x256,&slot,1)&&slot<32&&native_pose::fetch(models+4u*slot,&p.model,4)&&p.model&&
+           native_pose::fetch(p.model+8,&p.data,4)&&p.data&&native_pose::fetch(p.model+0x52,&p.position,2))into[slot]=p;
+    }
+}
+static void jp_script_pass(void* cpu){
+    uint32_t list=0;unsigned count=entity_count(list);uint16_t speeds[32][2]{};
+    for(unsigned i=0;i<count&&i<32;++i)native_pose::fetch(list+i*0x264+0x1fe,speeds[i],4);
+    entities_original(cpu);
+    // A script that set the scale again derived its speeds from the whole value.
+    if(scale_halved&&native_pose::fetch(speed_scale,&scale_seen,2)&&scale_seen!=scale_full/2&&scale_seen>0&&!(scale_seen&1)){
+        count=std::min(count,entity_count(list));
+        for(unsigned i=0;i<count&&i<32;++i)if(auto speed=(uint16_t*)native_pose::writable_guest(list+i*0x264+0x1fe,4))
+            for(int k=0;k<2;++k)if(speed[k]!=speeds[i][k])speed[k]/=2;
     }
 }
 static void __cdecl entities(void* cpu){
     if(active()){
         odd=!odd;
-        if(odd){++skipped;if(stage>=3)step_the_rest();guest_return(cpu);return;}
+        if(odd){
+            ++skipped;
+            if(stage>=3)step_the_rest();
+            guest_return(cpu);return;
+        }
         ++ran;
         if(stage>=3){
-            restore_steps();keep_scale_halved(true);script_positions(script_before);
-            uint32_t list=0;unsigned count=entity_count(list);uint16_t speeds[32][2]{};
-            for(unsigned i=0;i<count&&i<32;++i)native_pose::fetch(list+i*0x264+0x1fe,speeds[i],4);
-            entities_original(cpu);
-            // A script that set the scale again derived its speeds from the whole value.
-            if(scale_halved&&native_pose::fetch(speed_scale,&scale_seen,2)&&scale_seen!=scale_full/2&&scale_seen>0&&!(scale_seen&1)){
-                count=std::min(count,entity_count(list));
-                for(unsigned i=0;i<count&&i<32;++i)if(auto speed=(uint16_t*)native_pose::writable_guest(list+i*0x264+0x1fe,4))
-                    for(int k=0;k<2;++k)if(speed[k]!=speeds[i][k])speed[k]/=2;
-            }
+            restore_steps();
+            if(!efigs())keep_scale_halved(true);
+            script_positions(script_before);
+            if(efigs())entities_original(cpu);
+            else jp_script_pass(cpu);
             script_positions(script_after);
-            for(int i=0;i<32;++i)script_advanced[i]=script_before[i]!=0xffff&&script_after[i]==uint16_t(script_before[i]+16)&&!(script_after[i]&15);
-            halve_steps();keep_scale_halved(false);return;
+            halve_steps();if(!efigs())keep_scale_halved(false);return;
         }
-    } else {restore_steps();restore_scale();}
+    } else {restore_steps();if(!efigs())restore_scale();}
     entities_original(cpu);
 }
 // The engine's pose builder (guest 533CD0) only reads whole keyframes. While
@@ -149,15 +183,49 @@ static bool store(uint32_t address,const BYTE* data,size_t length){
     return true;
 }
 struct Patch {uint32_t address;std::vector<BYTE> bytes;};
+static unsigned script_halves=0;
+// The script ticker compares its cursor with an exclusive end in sixteenths.
+// KEEP holds the last pose. Only a loop returns to its own starting frame,
+// which can be partway through the clip (e.g. the handstand in Timber).
+static bool field_sample(unsigned slot,uint32_t model,uint32_t data,unsigned position,unsigned length,
+                         unsigned& fraction,unsigned& next){
+    const auto& p=script_after[slot];
+    if(model!=p.model||data!=p.data||position!=p.position)return fraction!=0;
+    const bool mid=!fraction;
+    if(mid){
+        const auto& last=script_before[slot];
+        if(!odd||last.actor!=p.actor||last.model!=model||last.data!=data||position!=last.position+16u)return false;
+    }
+    if(efigs()){
+        uint32_t flags=0;
+        struct Range {uint16_t cursor;int16_t step;uint16_t first,end;} range{};
+        if(!native_pose::fetch(p.actor+0x160,&flags,4)||(flags&4)||
+           !native_pose::fetch(p.actor+0x206,&range,sizeof(range))||range.cursor!=position)return !mid;
+        if((flags&0x1000)||(mid&&range.step<=0))return false;
+        if(range.end<=position||range.end>length)return !mid&&position+16<length;
+        if(next*16>=range.end){
+            if(!(flags&0x2000)||range.first>=range.end||(range.first&15))return false;
+            next=range.first>>4;
+        }
+    } else if(mid&&next*16>=length)return false;
+    if(mid){fraction=8;++script_halves;}
+    return true;
+}
 static void blend_keyframes(uint32_t table,std::vector<Patch>& patches){
     for(unsigned i=0;i<32;++i){
         uint32_t model=0;BYTE m[0x80];
         if(!native_pose::fetch(table+4*i,&model,4)||!model||!native_pose::fetch(model,m,sizeof(m)))continue;
         const uint16_t position=*(uint16_t*)(m+0x52),length=*(uint16_t*)(m+0xc),bones=*(uint16_t*)(m+0xe);
-        const unsigned fraction=position&15,frame=position>>4;
-        if(*(int32_t*)m==-1||(m[0x60]&1)||!fraction||(m[0x72]&4)||!bones||bones>80)continue;
-        const unsigned size=4+4*bones,next=(frame+1)*16u<length?frame+1:0;
-        const uint32_t data=*(uint32_t*)(m+8),at=data+frame*size;
+        const unsigned frame=position>>4,size=4+4*bones;
+        const uint32_t data=*(uint32_t*)(m+8);
+        if(*(int32_t*)m==-1||(m[0x60]&1)||(m[0x72]&4)||!bones||bones>80||!data||
+           length<=16||position>=length||uint64_t(data)+((length+15u)>>4)*size>0x100000000ULL)continue;
+        unsigned fraction=position&15,next=frame+1;
+        if(table==models&&!field_sample(i,model,data,position,length,fraction,next))continue;
+        if(!fraction)continue;
+        if(next*16>=length)next=0;
+        if(next==frame)continue;
+        const uint32_t at=data+frame*size;
         bool taken=false;for(const auto& p:patches)taken|=p.address==at;
         std::vector<BYTE> a(size),b(size);
         if(taken||!native_pose::fetch(at,a.data(),size)||!native_pose::fetch(data+next*size,b.data(),size)){++blend_skips;continue;}
@@ -180,26 +248,13 @@ static void blend_keyframes(uint32_t table,std::vector<Patch>& patches){
     }
 }
 static constexpr Edition world_models={0x25030d8,0x2a071a8};
-static unsigned script_halves=0;
 static void __cdecl pose(void* cpu){
     static std::vector<Patch> patches;patches.clear();
-    struct Moved {uint32_t at;uint16_t value;};Moved moved[32];int count=0;
-    if(active()&&stage>=3&&odd){
-        uint32_t list=0;const unsigned entities=entity_count(list);
-        for(unsigned i=0;i<entities;++i){
-            if(!script_advanced[i])continue;
-            uint8_t slot=0;uint32_t model=0;uint16_t position=0,length=0;
-            if(!native_pose::fetch(list+i*0x264+0x256,&slot,1)||slot>=32||!native_pose::fetch(models+4u*slot,&model,4)||!model||
-               !native_pose::fetch(model+0x52,&position,2)||position!=script_after[i]||!native_pose::fetch(model+0xc,&length,2)||length<=16)continue;
-            bool taken=false;for(int k=0;k<count;++k)taken|=moved[k].at==model+0x52;
-            if(taken)continue;
-            if(auto to=(uint16_t*)native_pose::writable_guest(model+0x52,2)){moved[count++]={model+0x52,position};*to=uint16_t(position+8);++script_halves;}
-        }
-    }
+    // The native builder discards the low four bits. Apply the fraction
+    // directly to the temporary keyframe and leave the game's cursor alone.
     if(active()&&stage>=3)blend_keyframes(models,patches);
     pose_original(cpu);
     for(const auto& p:patches)store(p.address,p.bytes.data(),p.bytes.size());
-    for(int k=0;k<count;++k)if(auto to=(uint16_t*)native_pose::writable_guest(moved[k].at,2))*to=moved[k].value;
 }
 static void (__cdecl *world_pose_original)(void*);
 static int world_stage_now();
@@ -484,9 +539,9 @@ static void __cdecl battle_limiter(void* cpu){
 static void __cdecl world_clock(void* cpu){if(world_stage){guest_return(cpu);return;}world_clock_original(cpu);}
 template<int N> static void __cdecl battle_clock(void* cpu){if(battle_stage==1){guest_return(cpu);return;}battle_clock_original[N](cpu);}
 static bool install(){
-    const Site sites[]={
+    const Site jp_player{0x295d40,0x29c400,player,&player_original};
+    const EditionSite sites[]={
         {{0x289e99,0x295783},{0x863820,0x89de00},entities,&entities_original},
-        {{0x28a44f,0x295d40},{0x290770,0x29c400},player,&player_original},
         {{0x2713cd,0x27bcad},{0x271960,0x27c2b0},second_clock,&clock_original},
         {{0x271575,0x27be55},{0x27a3e0,0x285980},second_fade,&fade_original},
         {{0x87ceb6,0x8b7456},{0x88aab0,0x8c5060},pose,&pose_original},
@@ -510,20 +565,29 @@ static bool install(){
         {{0x92cdce,0x9661ce},{0x101d90,0x102ab0},encounter::color,&encounter::color_original},
     };
     auto base_address=(BYTE*)engine;
-    for(const auto& site:sites){
+    const auto matches=[&](const auto& site){
         BYTE* at=base_address+site.call;int32_t rel;
         if(!readable(at,5)||*at!=0xe8)return false;
         memcpy(&rel,at+1,4);
-        if(at+5+rel!=base_address+site.target)return false;
-    }
-    for(const auto& site:sites){
+        return at+5+rel==base_address+site.target;
+    };
+    for(const auto& site:sites)if(!matches(site))return false;
+    if(efigs()){
+        for(const auto& site:field_movement::sites)if(!matches(site))return false;
+    }else if(!matches(jp_player))return false;
+    const auto redirect=[&](const auto& site){
         BYTE* at=base_address+site.call;DWORD protect,ignored;
-        *site.original=(void(__cdecl*)(void*))(base_address+site.target);
+        *site.original=reinterpret_cast<decltype(site.hook)>(base_address+site.target);
         if(!VirtualProtect(at,5,PAGE_EXECUTE_READWRITE,&protect))return false;
         const uint32_t displacement=(uintptr_t)site.hook-(uintptr_t)(at+5);
         memcpy(at+1,&displacement,4);FlushInstructionCache(GetCurrentProcess(),at,5);
         VirtualProtect(at,5,protect,&ignored);
-    }
+        return true;
+    };
+    for(const auto& site:sites)if(!redirect(site))return false;
+    if(efigs()){
+        for(const auto& site:field_movement::sites)if(!redirect(site))return false;
+    }else if(!redirect(jp_player))return false;
     native_pose::stage_observer=battle::stage_seen;
     // Every call of the engine's mesh routine except the stage's own, which
     // native_capture.h owns.
@@ -552,7 +616,11 @@ static bool install(){
 // FF8_geometry_engine60.enabled ("stage world battle [test]") fixes the stages for testing.
 static bool fixed=false,stats=false;
 static bool lent=false;
-static void apply(){const bool full=rate==60&&!lent;stage=full?3:0;world_stage=full?2:0;battle_stage=rate?2:0;}
+static void apply(){
+    const bool full=rate==60&&!lent;
+    if(full!=(stage>=3))std::fill_n(script_after,32,ScriptPose{});
+    stage=full?3:0;world_stage=full?2:0;battle_stage=rate?2:0;
+}
 static void select(int fps){
     if(!test||fixed)return;
     if(rate!=fps){rate=fps;battle::frames_per_tick=battle::most_frames();}
