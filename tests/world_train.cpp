@@ -33,6 +33,8 @@ static uint32_t call(void (__cdecl *fn)(void*)){
 }
 static void __cdecl clock_tick(void* cpu){result(cpu,++clocks);}
 static void __cdecl route_tick(void* cpu){result(cpu,++roaming);}
+static unsigned encounters=0;
+static void __cdecl encounter(void* cpu){++encounters;result(cpu,1);}
 static void __cdecl limiter(void* cpu){result(cpu,++limits);}
 static void __cdecl frames(void* cpu){result(cpu,1234);}
 static void __cdecl draw(void* cpu){result(cpu,cell<int16_t>(clip));}
@@ -228,6 +230,19 @@ static void check_edition(){
     cell<uint16_t>(model+0xe)=1;
     cell<int16_t>(clip+8)=32;
     rate::select(60);
+    // A positive result starts exactly one battle, on foot or in a vehicle.
+    // A train running at the original rate has no inserted ticks to skip.
+    for(unsigned n:{4u,5u}){
+        rate::sites::original[n]=encounter;
+        const auto draw=rate::sites::hooks[n];
+        encounters=0;
+        begin(0,2);rate::loop=rate::world_loop;rate::sub=0;
+        assert(call(draw)==1&&encounters==1);
+        rate::sub=1;
+        assert(call(draw)==0&&encounters==1);
+        begin(20,0);rate::sub=1;
+        assert(call(draw)==1&&encounters==2);
+    }
     for(uint32_t id=0;id<16;++id)begin(id,2);
     begin(23,2);begin(0x10010,2); // full-width selector
     for(uint32_t id:{32,33,40,48,49,50,64,66})begin(id,2);

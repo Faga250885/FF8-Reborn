@@ -4999,6 +4999,15 @@ static DWORD WINAPI initialize(void* module){
         }
         if(license!=SteamLicense::owned){
             log("FF8 Reborn inactive: launch the Steam edition with the account that owns FINAL FANTASY VIII Remastered.\n");
+            log(license==SteamLicense::waiting?"Steam check: no answer from Steam in 60 seconds\n":"Steam check: this session is not the owner's\n");
+#ifndef GEO_STEAM_DECK
+            // Without this the mod would look broken: nothing changes and F8 does nothing. The Deck
+            // has no window for it in Gaming Mode; there the log says it.
+            MessageBoxW(nullptr,menu_locale::text(license==SteamLicense::waiting?
+                L"FF8 Reborn is off: Steam did not respond. Open Steam, sign in and start the game from there.":
+                L"FF8 Reborn is off: it only works with the Steam account that bought the game, not with a shared copy."),
+                L"FF8 Reborn",MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND);
+#endif
             return 0;
         }
     }

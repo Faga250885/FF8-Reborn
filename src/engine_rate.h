@@ -105,7 +105,8 @@ static void keep_scale_halved(bool entering){
     if(!scale_halved||!native_pose::fetch(speed_scale,&scale_seen,2)||scale_seen!=scale_full/2)halve_scale(entering);
 }
 // MSPEED writes both actor speeds directly, even long after the field loaded.
-// Keep them and the global scale in native units for scripts and animation.
+// Keep them and the global scale in native units for scripts, animation
+// and the 30 Hz field encounter check.
 // Only reads that consume distance on every field tick need a half step.
 namespace field_movement {
 using ReadSpeed=int16_t(__cdecl*)(uint32_t);
@@ -121,7 +122,6 @@ static constexpr CallSite<ReadSpeed> sites[]={
     {0x294a6b,0x4ec50,step,&original}, // NPC distance-to-target check
     {0x2963e7,0x4ec50,step,&original}, // X displacement, player and NPCs
     {0x29641f,0x4ec50,step,&original}, // Y displacement
-    {0x29fd24,0x4ec50,step,&original}, // player's encounter distance
 };
 }
 // Index by model slot. A new clip or actor can reuse a slot with a cursor
@@ -297,10 +297,26 @@ static void scale_models(uint32_t table,ModelClock* clocks,int divisor){
         if(auto to=(uint16_t*)native_pose::writable_guest(model+0x52,2))*to=(uint16_t)result;
     }
 }
+static bool player_halved=false;
 static void __cdecl player(void* cpu){
     int16_t* scale=active()?(int16_t*)native_pose::writable_guest(speed_scale,2):nullptr;
-    if(scale&&*scale==20){*scale=10;player_original(cpu);*scale=20;return;}
+    if(scale&&*scale==20){player_halved=true;*scale=10;player_original(cpu);*scale=20;return;}
+    player_halved=scale&&scale_halved&&*scale==scale_full/2;
     player_original(cpu);
+}
+// The random-battle draw of the field (guest 47CA90) counts ticks spent walking, not distance:
+// it runs on the original ticks only, and reads the speed the game itself would have there.
+static void (__cdecl *field_encounter_original)(void*);
+static void __cdecl field_encounter(void* cpu){
+    if(!active()){field_encounter_original(cpu);return;}
+    if(odd){guest_return(cpu);return;}
+    uint32_t list=0;int16_t index=0;int16_t* speed=nullptr;
+    // Only JP scales the stored speed. EFIGS already has the native value.
+    if(!efigs()&&player_halved&&native_pose::fetch(others,&list,4)&&list&&native_pose::fetch(player_index,&index,2)&&index>=0&&index<32)
+        speed=(int16_t*)native_pose::writable_guest(list+index*0x264+0x1fe,2);
+    if(!speed){field_encounter_original(cpu);return;}
+    const int16_t halved=*speed;
+    *speed=int16_t(halved*2);field_encounter_original(cpu);*speed=halved;
 }
 static void __cdecl second_clock(void* cpu){if(active()){guest_return(cpu);return;}clock_original(cpu);}
 static void __cdecl second_fade(void* cpu){if(active()){guest_return(cpu);return;}fade_original(cpu);}
@@ -382,21 +398,24 @@ static void __cdecl limiter(void* cpu){
 }
 #include "train_motion.h"
 // World-map systems that keep their original 30 Hz cadence: they run on the
-// original tick only. None of them draws.
+// original tick only. None of them draws a picture.
 namespace sites {
-struct Gate {Edition call,target;};
+struct Gate {Edition call,target;bool silent=false;};   // silent: a skipped call reports 0
 static const Gate world_gates[]={
     {{0x8bd10a,0x8f7b8e},{0x8d3720,0x90dd60}}, // 545480: roaming map objects
     {{0x8bd7ad,0x8f8236},{0x8f68e0,0x9304a0}}, // 54DAD0
     {{0x8bd82e,0x8f82b7},{0x90eb70,0x948130}}, // 5531F0: animated textures
-    {{0x8bec3e,0x8f96aa},{0xd76320,0xdfaee0}}, // 6519D0: steps walked (encounters, step counters)
+    {{0x8bec3e,0x8f96aa},{0xd76320,0xdfaee0}}, // 6519D0: steps walked (step counters)
+    // 541C80: the random-battle draw, on foot and in a vehicle. It reports a battle, which starts once.
+    {{0x8bdde4,0x8f886c},{0x8c50f0,0x8ff850},true},
+    {{0x8c296b,0x8fd256},{0x8c50f0,0x8ff850},true},
 };
 static void (__cdecl *original[std::size(world_gates)])(void*);static uint32_t last_result[std::size(world_gates)];
 template<int N> static void __cdecl hook(void* cpu){
-    // On the added ticks the call is skipped and reports what its last real run reported.
+    // Reuse continuous results on inserted ticks. An encounter fires only once.
     if(sub&&loop==world_loop&&world_stage_now()>=2&&!(world_test&1)){
         if constexpr(N==0)if(train::enabled)train::between(cpu);
-        *(uint32_t*)cpu=last_result[N];guest_return(cpu);return;
+        *(uint32_t*)cpu=world_gates[N].silent?0:last_result[N];guest_return(cpu);return;
     }
     if constexpr(N==0){
         if(train::enabled){
@@ -408,7 +427,8 @@ template<int N> static void __cdecl hook(void* cpu){
     }
     original[N](cpu);last_result[N]=*(uint32_t*)cpu;
 }
-static void (__cdecl *const hooks[])(void*)={hook<0>,hook<1>,hook<2>,hook<3>};
+static void (__cdecl *const hooks[])(void*)={hook<0>,hook<1>,hook<2>,hook<3>,hook<4>,hook<5>};
+static_assert(std::size(hooks)==std::size(world_gates));
 static unsigned gates_added=0;
 static void add_gates(){
     auto base_address=(BYTE*)engine;
@@ -593,6 +613,7 @@ static bool install(){
     const Site jp_player{0x295d40,0x29c400,player,&player_original};
     const EditionSite sites[]={
         {{0x289e99,0x295783},{0x863820,0x89de00},entities,&entities_original},
+        {{0x29246e,0x29dfea},{0x29fa80,0x2abfb0},field_encounter,&field_encounter_original},
         {{0x2713cd,0x27bcad},{0x271960,0x27c2b0},second_clock,&clock_original},
         {{0x271575,0x27be55},{0x27a3e0,0x285980},second_fade,&fade_original},
         {{0x87ceb6,0x8b7456},{0x88aab0,0x8c5060},pose,&pose_original},

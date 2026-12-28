@@ -26,10 +26,55 @@ static void tick(){
 static int step(uint32_t actor){
     int distance=move_rate::step(actor);
     for(const auto& site:move_rate::sites){
+        assert(site.call!=0x29fd24); // 47CA90 already runs at 30 Hz.
         assert(site.target==0x4ec50&&site.original==&move_rate::original);
         assert(site.hook(actor)==distance);
     }
     return distance;
+}
+static unsigned draws=0;
+static int16_t* player_speed=nullptr;
+static void __cdecl draw(void* cpu){
+    ++draws;
+    assert(*player_speed==(rate::efigs()?7929:6500));
+    rate::guest_return(cpu);
+}
+static void encounters(){
+    // Player 1, with native speed on EFIGS and a scaled speed on JP.
+    static uint32_t pages[0x3000]{};
+    static std::vector<BYTE> storage(3*4096);
+    geo::native_pose::guest_page_table=pages;
+    rate::field_encounter_original=draw;
+    for(const auto& layout:engine_layouts){
+        engine_layout=&layout;
+        geo::native_pose::guest_pages_begin_frame();
+        pages[rate::others>>12]=uint32_t(uintptr_t(storage.data()));
+        pages[rate::player_index>>12]=uint32_t(uintptr_t(storage.data()+4096));
+        pages[other>>12]=uint32_t(uintptr_t(storage.data()+8192));
+        auto list=static_cast<uint32_t*>(geo::native_pose::writable_guest(rate::others,4));
+        auto index=static_cast<int16_t*>(geo::native_pose::writable_guest(rate::player_index,2));
+        player_speed=static_cast<int16_t*>(geo::native_pose::writable_guest(other,2));
+        assert(list&&index&&player_speed);
+        *list=runner-0x1fe;*index=1;
+        const int16_t stored=rate::efigs()?7929:3250;
+        *player_speed=stored;
+        rate::player_halved=!rate::efigs();
+        draws=0;
+        for(int i=0;i<60;++i){
+            rate::odd=i%2;
+            uint32_t cpu[16]{};
+            rate::field_encounter(cpu);
+            assert(cpu[0x2c/4]==4&&draws==unsigned(i/2+1)&&*player_speed==stored);
+        }
+        assert(draws==30);
+        // The 3x limiter owns both ticks and supplies native speed.
+        assert(rate::lend(true));
+        *player_speed=rate::efigs()?7929:6500;
+        uint32_t cpu[16]{};
+        rate::field_encounter(cpu);
+        assert(draws==31&&cpu[0x2c/4]==4);
+        assert(rate::lend(false));
+    }
 }
 int main(){
     // Empty guest table for animation queries in the real script scheduler.
@@ -86,5 +131,6 @@ int main(){
         assert(first+next==value&&std::abs(first-next)<=1);
         assert(current==value);
     }
+    encounters();
     geo::native_pose::guest_page_table=nullptr;
 }
