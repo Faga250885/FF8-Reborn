@@ -27,6 +27,7 @@ static bool installed=false;
 // Windows keeps the bound id; the Deck forgets it and asks the driver.
 static bool assign_on_bind=false;
 static void binding_changed(GLenum target,GLuint id){
+    note_framebuffer(target,GLint(id));
     if(target==GL_FRAMEBUFFER||target==GL_DRAW_FRAMEBUFFER)cached_target=assign_on_bind?GLint(id):-1;
 }
 static void APIENTRY bind(GLenum target,GLuint id){
@@ -35,7 +36,7 @@ static void APIENTRY bind(GLenum target,GLuint id){
 }
 static void APIENTRY erase(GLsizei count,const GLuint* ids){
     original_delete(count,ids);
-    cached_target=-1;
+    cached_target=-1;bound_read=bound_draw=-1;forget_target_shapes();
 }
 static void install(){
     tracked=installed=false;cached_target=-1;

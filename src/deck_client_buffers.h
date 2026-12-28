@@ -24,6 +24,8 @@ static void APIENTRY bind_buffer(GLenum target,GLuint name){
 }
 static void APIENTRY delete_buffers(GLsizei n,const GLuint* names){
     delete_buffers_original(n,names);
+    // A deleted buffer is no longer bound anywhere.
+    glew_state::array_buffer=glew_state::element_buffer=-1;unpack_buffer=-1;forget_client_arrays();
     if(tracking){state.array_binding=-1;invalidate_client_array();}
 }
 static void APIENTRY bind_vao(GLuint name){
@@ -32,6 +34,7 @@ static void APIENTRY bind_vao(GLuint name){
 }
 static void APIENTRY delete_vaos(GLsizei n,const GLuint* names){
     delete_vaos_original(n,names);
+    glew_state::element_buffer=-1;forget_client_arrays();
     if(tracking)invalidate_client_array();
 }
 static void install_buffers(){

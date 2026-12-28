@@ -262,8 +262,8 @@ struct TargetState{
     GLuint target;
     GLint read_fbo,draw_fbo,read_buffer;
     explicit TargetState(GLuint framebuffer,bool drawing):target(framebuffer){
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read_fbo);
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw_fbo);
+        read_fbo=bound_framebuffer(GL_READ_FRAMEBUFFER_BINDING);
+        draw_fbo=bound_framebuffer(GL_DRAW_FRAMEBUFFER_BINDING);
         pBindFramebuffer(GL_FRAMEBUFFER,target);
         glGetIntegerv(GL_READ_BUFFER,&read_buffer);
         GLbitfield mask=GL_ENABLE_BIT|GL_COLOR_BUFFER_BIT;

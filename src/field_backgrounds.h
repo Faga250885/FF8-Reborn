@@ -356,7 +356,7 @@ struct Canvas{GLint colour=0,depth=0,w=0,h=0,colour_format=0,depth_format=0;bool
 static std::unordered_map<GLint,Canvas> canvases;static int canvases_large=0;static GLint canvas_seen=0;
 static void canvas_size(const Canvas& c,int scale){
     GLint before=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&before);
-    glBindTexture(GL_TEXTURE_2D,c.colour);real_tex_image(GL_TEXTURE_2D,0,c.colour_format,c.w*scale,c.h*scale,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    glBindTexture(GL_TEXTURE_2D,c.colour);forget_target_shapes();real_tex_image(GL_TEXTURE_2D,0,c.colour_format,c.w*scale,c.h*scale,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
     if(c.depth){
         const bool stencil=c.depth_format==0x88F0||c.depth_format==0x84F9||c.depth_format==0x8CAD;
         glBindTexture(GL_TEXTURE_2D,c.depth);
