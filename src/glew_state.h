@@ -7,8 +7,8 @@
 // place; anything unknown is read from the driver as before.
 namespace glew_state {
 static bool installed=false;
-static GLint active=-1,client=-1,program=-1,array_buffer=-1,element_buffer=-1;
-static void forget(){active=client=program=array_buffer=element_buffer=-1;}
+static GLint active=-1,client=-1,program=-1,array_buffer=-1,element_buffer=-1,vertex_array=-1;
+static void forget(){active=client=program=array_buffer=element_buffer=vertex_array=-1;}
 
 struct Patch {size_t rva;void* callback;};
 static std::vector<Patch> patches;
@@ -31,7 +31,7 @@ static PFNGLBLENDCOLORPROC original_color[2];
 static void (*blend_equation_changed)(GLenum,GLenum)=nullptr;
 static void (*blend_func_changed)(GLenum,GLenum,GLenum,GLenum)=nullptr;
 static void (*blend_color_changed)()=nullptr;
-static void (*vertex_array_changed)()=nullptr;
+static void (*vertex_array_changed)(GLint from,GLint to)=nullptr;
 static void (*buffer_changed)(GLenum)=nullptr;
 // A uniform of the current program was set: its location and new value, or null when only the change is known.
 static void (*uniform_changed)(GLint,const GLfloat*,const GLint*,unsigned)=nullptr;
@@ -80,8 +80,9 @@ template<int A> static void APIENTRY bind_buffer(GLenum target,GLuint id){
 template<int A> static void APIENTRY bind_vertex_array(GLuint id){
     original_vertex_array[A](id);
     // The element buffer and every client array belong to the array object.
-    element_buffer=-1;
-    if(vertex_array_changed)vertex_array_changed();
+    if(vertex_array!=GLint(id))element_buffer=-1;
+    if(vertex_array_changed)vertex_array_changed(vertex_array,GLint(id));
+    vertex_array=GLint(id);
 }
 template<int A> static void APIENTRY blend_equation(GLenum mode){
     original_equation[A](mode);if(blend_equation_changed)blend_equation_changed(mode,mode);
@@ -107,17 +108,17 @@ static void told(GLint at,const GLfloat* f,const GLint* i,unsigned n){if(uniform
     X(2i,PFNGLUNIFORM2IPROC,(GLint l,GLint a,GLint b),(l,a,b),const GLint v[]={a,b};told(l,nullptr,v,2);) \
     X(3i,PFNGLUNIFORM3IPROC,(GLint l,GLint a,GLint b,GLint c),(l,a,b,c),const GLint v[]={a,b,c};told(l,nullptr,v,3);) \
     X(4i,PFNGLUNIFORM4IPROC,(GLint l,GLint a,GLint b,GLint c,GLint d),(l,a,b,c,d),const GLint v[]={a,b,c,d};told(l,nullptr,v,4);) \
-    X(1fv,PFNGLUNIFORM1FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-1,v,nullptr,1);) \
-    X(2fv,PFNGLUNIFORM2FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-1,v,nullptr,2);) \
-    X(3fv,PFNGLUNIFORM3FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-1,v,nullptr,3);) \
-    X(4fv,PFNGLUNIFORM4FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-1,v,nullptr,4);) \
-    X(1iv,PFNGLUNIFORM1IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-1,nullptr,v,1);) \
-    X(2iv,PFNGLUNIFORM2IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-1,nullptr,v,2);) \
-    X(3iv,PFNGLUNIFORM3IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-1,nullptr,v,3);) \
-    X(4iv,PFNGLUNIFORM4IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-1,nullptr,v,4);) \
-    X(Matrix2fv,PFNGLUNIFORMMATRIX2FVPROC,(GLint l,GLsizei n,GLboolean t,const GLfloat* v),(l,n,t,v),told(n==1&&!t?l:-1,v,nullptr,4);) \
-    X(Matrix3fv,PFNGLUNIFORMMATRIX3FVPROC,(GLint l,GLsizei n,GLboolean t,const GLfloat* v),(l,n,t,v),told(n==1&&!t?l:-1,v,nullptr,9);) \
-    X(Matrix4fv,PFNGLUNIFORMMATRIX4FVPROC,(GLint l,GLsizei n,GLboolean t,const GLfloat* v),(l,n,t,v),told(n==1&&!t?l:-1,v,nullptr,16);)
+    X(1fv,PFNGLUNIFORM1FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-2,v,nullptr,1);) \
+    X(2fv,PFNGLUNIFORM2FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-2,v,nullptr,2);) \
+    X(3fv,PFNGLUNIFORM3FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-2,v,nullptr,3);) \
+    X(4fv,PFNGLUNIFORM4FVPROC,(GLint l,GLsizei n,const GLfloat* v),(l,n,v),told(n==1?l:-2,v,nullptr,4);) \
+    X(1iv,PFNGLUNIFORM1IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-2,nullptr,v,1);) \
+    X(2iv,PFNGLUNIFORM2IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-2,nullptr,v,2);) \
+    X(3iv,PFNGLUNIFORM3IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-2,nullptr,v,3);) \
+    X(4iv,PFNGLUNIFORM4IVPROC,(GLint l,GLsizei n,const GLint* v),(l,n,v),told(n==1?l:-2,nullptr,v,4);) \
+    X(Matrix2fv,PFNGLUNIFORMMATRIX2FVPROC,(GLint l,GLsizei n,GLboolean t,const GLfloat* v),(l,n,t,v),told(n==1&&!t?l:-2,v,nullptr,4);) \
+    X(Matrix3fv,PFNGLUNIFORMMATRIX3FVPROC,(GLint l,GLsizei n,GLboolean t,const GLfloat* v),(l,n,t,v),told(n==1&&!t?l:-2,v,nullptr,9);) \
+    X(Matrix4fv,PFNGLUNIFORMMATRIX4FVPROC,(GLint l,GLsizei n,GLboolean t,const GLfloat* v),(l,n,t,v),told(n==1&&!t?l:-2,v,nullptr,16);)
 #define UNIFORM_OBSERVER(name,type,params,args,...) static type original_uniform_##name[2]; \
     template<int A> static void APIENTRY uniform_##name params{original_uniform_##name[A] args;__VA_ARGS__}
 UNIFORM_ENTRIES(UNIFORM_OBSERVER)

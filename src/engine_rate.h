@@ -53,7 +53,7 @@ static void restore_steps(){
     if(!steps_halved)return;steps_halved=false;
     uint32_t list=0;const unsigned count=entity_count(list);
     for(unsigned i=0;i<count;++i)if(full_step[i])
-        if(auto step=(int16_t*)native_pose::writable_guest(list+i*0x264+0x208,2))if(*step==full_step[i]/2)*step=full_step[i];
+        if(auto step=(int16_t*)native_pose::writable_guest(list+i*0x264+0x208,2))if(*step==full_step[i]/2||*step==full_step[i]-full_step[i]/2)*step=full_step[i];
 }
 // Only animations with more than one keyframe are slowed: a single-frame
 // pose must keep a whole position, or the engine rebuilds it every tick.
@@ -64,9 +64,16 @@ static void halve_steps(){
         uint8_t slot=0;uint32_t model=0;uint16_t length=0;
         if(!native_pose::fetch(list+i*0x264+0x256,&slot,1)||slot>=32||!native_pose::fetch(models+4u*slot,&model,4)||!model||
            !native_pose::fetch(model+0xc,&length,2)||length<=16)continue;
-        if(auto step=(int16_t*)native_pose::writable_guest(list+i*0x264+0x208,2))if(*step>0&&!(*step&1)){full_step[i]=*step;*step/=2;}
+        if(auto step=(int16_t*)native_pose::writable_guest(list+i*0x264+0x208,2))if(*step){full_step[i]=*step;*step/=2;}
     }
     steps_halved=true;
+}
+// The tick in between takes what is left of an odd step (a step of 5 goes by as 2 and 3).
+static void step_the_rest(){
+    if(!steps_halved)return;
+    uint32_t list=0;const unsigned count=entity_count(list);
+    for(unsigned i=0;i<count;++i)if(full_step[i]&1)
+        if(auto step=(int16_t*)native_pose::writable_guest(list+i*0x264+0x208,2))if(*step==full_step[i]/2)*step=int16_t(full_step[i]-full_step[i]/2);
 }
 // Movement the engine applies every tick (the player's own, and every walk a
 // script started) is scaled by one global. While the field runs at 60 ticks
@@ -110,7 +117,7 @@ static void script_positions(uint16_t* into){
 static void __cdecl entities(void* cpu){
     if(active()){
         odd=!odd;
-        if(odd){++skipped;guest_return(cpu);return;}
+        if(odd){++skipped;if(stage>=3)step_the_rest();guest_return(cpu);return;}
         ++ran;
         if(stage>=3){
             restore_steps();keep_scale_halved(true);script_positions(script_before);

@@ -69,7 +69,7 @@ static bool fetch(uint32_t addr,void*out,size_t length){
     return true;
 }
 static void __cdecl projected(void*cpu){
-    if(!enabled||!display_settings.wide){original(cpu);return;}
+    if(!enabled||!wide_picture()){original(cpu);return;}
     uint32_t sp,args[3]{},source=0,buffer=0;uint16_t count=0;
     memcpy(&sp,(BYTE*)cpu+0x2c,4);
     bool valid=sp<=UINT32_MAX-16&&fetch(sp+4,args,12)&&fetch(args[1],&source,4)&&
@@ -163,7 +163,7 @@ static int16_t terrain_visibility(int16_t flags,int x,int y,int margin,int verti
 }
 static void __cdecl world_projected(void*cpu){
     uint32_t sp=0,count=0;memcpy(&sp,(BYTE*)cpu+0x2c,4);
-    bool valid=enabled&&display_settings.wide&&sp<=UINT32_MAX-8&&
+    bool valid=enabled&&wide_picture()&&sp<=UINT32_MAX-8&&
         (deck_renderer?terrain_count(sp+4,count):fetch(sp+4,&count,4))&&count>0&&count<=4096;
     world_original(cpu);
     if(!valid)return;
@@ -183,7 +183,7 @@ static void __cdecl world_projected(void*cpu){
 static void (__cdecl *sky_original)(void*);
 static void __cdecl wide_sky(void*cpu){
     uint32_t sp,packet=0;memcpy(&sp,(BYTE*)cpu+0x2c,4);
-    if(enabled&&display_settings.wide&&sp<=UINT32_MAX-12&&fetch(sp+8,&packet,4)&&
+    if(enabled&&wide_picture()&&sp<=UINT32_MAX-12&&fetch(sp+8,&packet,4)&&
         (packet==engine_layout->sky_packets[0]||packet==engine_layout->sky_packets[1])){
         auto q=(int16_t*)writable_guest(packet+8,28);
         if(q&&q[0]==0&&q[4]==2560&&q[8]==0&&q[12]==2560){

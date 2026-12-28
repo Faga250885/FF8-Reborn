@@ -588,10 +588,13 @@ static void __cdecl draw(void* cpu){
         phase=k;first=k==stride;
         const double walked=now();cost.list+=walked-rendered;
         draw_begin=building.ops.size();
+        
         draw_original(cpu);++stat_frames;
+
         draw_end=building.ops.size();
         const double drawn=now();cost.draw+=drawn-walked;
-        if(k<4){const double swapped=real_swap_seconds;present_and_begin(cpu,entry-0x100);cost.present+=now()-drawn-(real_swap_seconds-swapped);}
+        if(k<4){const double swapped=real_swap_seconds;present_and_begin(cpu,entry-0x100);cost.present+=now()-drawn-(real_swap_seconds-swapped);
+        }
         work+=now()-began;
     }
     ++cost.ticks;cost.frames+=shown;cost.logic+=logic;cost.late+=late_frames-late_before;

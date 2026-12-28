@@ -185,16 +185,43 @@ static void initialize_deck_bindings();
 static void initialize_capture_observers();
 static void forget_client_arrays();
 static void forget_fixed_state();
+static void forget_state_of_context();
+static void forget_target_texture(GLint id);
+static void forget_target_shapes();
 // The mod's own unit changes, so the followed active unit stays right while
 // the mod draws.
 static PFNGLACTIVETEXTUREPROC real_mod_active_texture=nullptr;
 static void note_mod_active_texture(GLenum unit);
 static void APIENTRY mod_active_texture(GLenum unit){real_mod_active_texture(unit);note_mod_active_texture(unit);}
+// The framebuffers bound for reading and drawing, followed through the engine's binds
+// (deck_world_bindings.h) and the mod's own; -1 when unknown. Some drivers stop to answer every
+// query, which costs more than the drawing itself.
+static GLint bound_read=-1,bound_draw=-1;
+static void note_framebuffer(GLenum target,GLint id){
+    if(target==GL_FRAMEBUFFER||target==GL_READ_FRAMEBUFFER)bound_read=id;
+    if(target==GL_FRAMEBUFFER||target==GL_DRAW_FRAMEBUFFER)bound_draw=id;
+}
+static PFNGLBINDFRAMEBUFFERPROC real_mod_bind_framebuffer=nullptr;
+static PFNGLDELETEFRAMEBUFFERSPROC real_mod_delete_framebuffers=nullptr;
+static void APIENTRY mod_bind_framebuffer(GLenum target,GLuint id){real_mod_bind_framebuffer(target,id);note_framebuffer(target,GLint(id));}
+static void APIENTRY mod_delete_framebuffers(GLsizei count,const GLuint* ids){real_mod_delete_framebuffers(count,ids);bound_read=bound_draw=-1;}
+// The buffer pixels are uploaded from: the mod's own binds.
+static GLint unpack_buffer=-1;
+static PFNGLBINDBUFFERPROC real_mod_bind_buffer=nullptr;
+static void APIENTRY mod_bind_buffer(GLenum target,GLuint id){real_mod_bind_buffer(target,id);if(target==GL_PIXEL_UNPACK_BUFFER)unpack_buffer=GLint(id);}
+// The widescreen picture, when the window has room for it. In a 4:3 one (800x600, say) there is
+// nothing to widen and the game's own picture is shown, without the work of laying it out again.
+static bool window_wide=true;
+static bool wide_picture(){return display_settings.wide&&window_wide;}
 static bool initialize_gl() {
 #define LOAD(type,name) p##name=(type)wglGetProcAddress("gl" #name);if((uintptr_t)p##name<=3 || (uintptr_t)p##name==UINTPTR_MAX)return false;
     API_LIST(LOAD)
 #undef LOAD
     real_mod_active_texture=pActiveTexture;pActiveTexture=mod_active_texture;
+    real_mod_bind_framebuffer=pBindFramebuffer;pBindFramebuffer=mod_bind_framebuffer;
+    real_mod_delete_framebuffers=pDeleteFramebuffers;pDeleteFramebuffers=mod_delete_framebuffers;
+    real_mod_bind_buffer=pBindBuffer;pBindBuffer=mod_bind_buffer;
+    bound_read=bound_draw=unpack_buffer=-1;
     QueryPerformanceFrequency(&frequency);context=wglGetCurrentContext();dc=wglGetCurrentDC();thread=GetCurrentThreadId();
     // The first intercepted draw can already target a game-owned FBO.
     // Backbuffer backups must match the window, including its stencil plane.
@@ -203,7 +230,7 @@ static bool initialize_gl() {
     if(draw_target)pBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
     glGetIntegerv(GL_STENCIL_BITS,&stencil_bits);
     if(draw_target)pBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw_target);
-    loaded=true;forget_client_arrays();forget_fixed_state();
+    loaded=true;forget_client_arrays();forget_fixed_state();forget_state_of_context();
     terrain_resource=nullptr;
     if(!deck_renderer){
         static bool described=false;
@@ -249,9 +276,24 @@ static bool initialize_gl() {
 #include "deck_programs.h"
 #include "glew_state.h"
 static void note_mod_active_texture(GLenum unit){glew_state::active=GLint(unit);}
+static bool framebuffers_followed(){
+    return world_bindings::installed&&world_bindings::slot_is(engine_layout->framebuffer_bind,world_bindings::bind)&&
+        world_bindings::slot_is(engine_layout->framebuffer_delete,world_bindings::erase);
+}
+static GLint bound_framebuffer(GLenum name){
+    GLint& known=name==GL_READ_FRAMEBUFFER_BINDING?bound_read:bound_draw;
+    if(known<0||!framebuffers_followed())glGetIntegerv(name,&known);
+    return known;
+}
 // Declared here for the shader values; described with the other caches below.
 static bool cache_check=false;
 static constexpr unsigned cache_sample_mask=511;
+// One read in many is compared with the driver; on a busy scene no more often than every 20 frames,
+// as each comparison asks for the whole group again.
+static unsigned state_frame=0;
+struct Sampler {unsigned reads=0,frame=0;bool due(){
+    if((++reads&cache_sample_mask)||state_frame-frame<20)return false;
+    frame=state_frame;return true;}};
 static unsigned uniform_checks=0,uniform_mismatches=0,attachment_checks=0,attachment_mismatches=0;
 struct Uniform {
     GLint location;GLenum type;std::array<float,16> f{};std::array<GLint,4> i{};
@@ -287,7 +329,8 @@ static std::unordered_map<GLuint,ProgramValues> program_values;
 static unsigned program_values_version=0;
 static bool uniform_cache_off=false;
 static void uniform_set(GLint location,const GLfloat* f,const GLint* i,unsigned n){
-    if(program_values.empty())return;
+    // Location -1 is a value the program does not have: the driver ignores it. Below that, a change not followed.
+    if(location==-1||program_values.empty())return;
     if(glew_state::program<0){program_values.clear();return;}
     const auto found=program_values.find(GLuint(glew_state::program));
     if(found==program_values.end())return;
@@ -298,6 +341,7 @@ static void uniform_set(GLint location,const GLfloat* f,const GLint* i,unsigned 
         const auto shape=uniform_shape(u.type);
         if(f&&shape.floats==n)std::copy(f,f+n,u.f.begin());
         else if(i&&shape.integers==n&&(u.type==GL_INT||u.type==GL_SAMPLER_2D||u.type==GL_INT_VEC2||u.type==GL_INT_VEC3||u.type==GL_INT_VEC4))std::copy(i,i+n,u.i.begin());
+        else if(i&&shape.integers==n&&(u.type==GL_BOOL||u.type==GL_BOOL_VEC2||u.type==GL_BOOL_VEC3||u.type==GL_BOOL_VEC4))for(unsigned c=0;c<n;++c)u.i[c]=i[c]!=0;
         else p.known[k]=0;
         return;
     }
@@ -307,8 +351,8 @@ static bool cached_uniforms(GLuint program,const deck_programs::Layout& layout,s
     if(program_values_version!=deck_programs::last_generation){program_values.clear();program_values_version=deck_programs::last_generation;}
     auto& p=program_values[program];
     if(p.values.size()!=layout.uniforms.size()){p.values.assign(layout.uniforms.size(),{});p.known.assign(layout.uniforms.size(),0);}
-    static unsigned reads=0;
-    const bool compare=cache_check||(++reads&cache_sample_mask)==0;
+    static Sampler sampler;
+    const bool compare=cache_check||sampler.due();
     for(size_t k=0;k<p.values.size();++k){
         const auto& spec=layout.uniforms[k];
         if(!p.known[k]||compare){
@@ -336,7 +380,8 @@ static std::vector<Uniform> uniforms(GLuint program,unsigned* inputs=nullptr,boo
     // sampler unit selections) still belong to the individual draw.
     // Reflection describes the linked shader for every primitive type.
     // Fields submit many tile strips and quads through the same program.
-    const bool cache=inputs&&deck_programs::available();
+    unsigned unasked=1;if(!inputs)inputs=&unasked;
+    const bool cache=deck_programs::available();
     if(cache){
         auto entry=deck_programs::layouts.find(program);
         if(entry!=deck_programs::layouts.end()){
@@ -440,15 +485,17 @@ static bool resize(Surface&s,int w,int h,bool depth=true,bool texture=false,GLen
     return true;
 }
 static void blit(GLuint from,GLuint to,int w,int h,int tw,int th,GLbitfield bits,int inset_x=0,int inset_y=0,int dest_y=0,int dest_x=0) {
-    GLint r,d,rb,db;glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&r);glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&d);
-    glGetIntegerv(GL_READ_BUFFER,&rb);glGetIntegerv(GL_DRAW_BUFFER,&db);
+    const GLint r=bound_framebuffer(GL_READ_FRAMEBUFFER_BINDING),d=bound_framebuffer(GL_DRAW_FRAMEBUFFER_BINDING);
+    // Which buffer is read or drawn belongs to each framebuffer: it only has to be put back on one in use now.
+    GLint rb=0,db=0;if(r==GLint(from))glGetIntegerv(GL_READ_BUFFER,&rb);if(d==GLint(to))glGetIntegerv(GL_DRAW_BUFFER,&db);
     glPushAttrib(GL_SCISSOR_BIT);glDisable(GL_SCISSOR_TEST);
     pBindFramebuffer(GL_READ_FRAMEBUFFER,from);pBindFramebuffer(GL_DRAW_FRAMEBUFFER,to);
     glReadBuffer(from?GL_COLOR_ATTACHMENT0:GL_BACK);glDrawBuffer(to?GL_COLOR_ATTACHMENT0:GL_BACK);
     pBlitFramebuffer(inset_x,inset_y,w-inset_x,h-inset_y,dest_x,dest_y,dest_x+tw,dest_y+th,bits,
                      (inset_x||inset_y)?GL_LINEAR:GL_NEAREST);
     pBindFramebuffer(GL_READ_FRAMEBUFFER,r);pBindFramebuffer(GL_DRAW_FRAMEBUFFER,d);
-    glReadBuffer(rb);glDrawBuffer(db);glPopAttrib();
+    if(r==GLint(from))glReadBuffer(rb);if(d==GLint(to))glDrawBuffer(db);
+    glPopAttrib();
 }
 static GLbitfield all_buffers(){return GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|(stencil_bits?GL_STENCIL_BUFFER_BIT:0);}
 #include "retro_display.h"
@@ -583,7 +630,7 @@ static void APIENTRY own_tex_parameteriv_hook(GLenum target,GLenum name,const GL
 // the parameters of the textures bound at the push. Those textures are read
 // again; unknown bindings at the push forget every parameter. Other
 // attribute groups leave textures alone.
-struct SavedTextures {bool texture=false;GLint binding[4],active=-1;};
+struct SavedTextures {bool texture=false;GLint binding[4],active=-1;bool known[4]{};TextureParameters parameters[4]{};};
 static std::vector<SavedTextures> own_attrib_stack,engine_attrib_stack;
 static bool engine_pushes_observed=false;
 static void pushed_attributes(std::vector<SavedTextures>& stack,GLbitfield mask){
@@ -594,6 +641,10 @@ static void pushed_attributes(std::vector<SavedTextures>& stack,GLbitfield mask)
         pActiveTexture(active);
     }
     memcpy(saved.binding,unit_binding,sizeof(saved.binding));saved.active=glew_state::active;
+    if(saved.texture&&parameters_persist())for(int j=0;j<4;j++)if(saved.binding[j]>0){
+        const auto found=parameter_cache.find(GLuint(saved.binding[j]));
+        if(found!=parameter_cache.end()){saved.known[j]=true;saved.parameters[j]=found->second;}
+    }
     if(stack.size()<64)stack.push_back(saved);else stack.clear();
 }
 static void popped_attributes(std::vector<SavedTextures>& stack){
@@ -601,11 +652,35 @@ static void popped_attributes(std::vector<SavedTextures>& stack){
     const SavedTextures saved=stack.back();stack.pop_back();
     if(!saved.texture)return;
     bool all_known=true;
-    for(GLint id:saved.binding){if(id<0)all_known=false;else if(id)parameter_cache.erase(GLuint(id));}
+    for(int j=0;j<4;j++){
+        const GLint id=saved.binding[j];
+        if(id<0)all_known=false;
+        else if(id){if(saved.known[j])parameter_cache[GLuint(id)]=saved.parameters[j];else parameter_cache.erase(GLuint(id));}
+    }
     if(!all_known){++parameter_events.own_pop_all;parameter_cache.clear();}else ++parameter_events.own_pop_erase;
     memcpy(unit_binding,saved.binding,sizeof(unit_binding));
     glew_state::active=saved.active;
 }
+// How uploads are read from memory, and the buffer they come from: asked once, then followed through
+// the engine's calls and the mod's. A restore of the client's attributes forgets it.
+static GLint unpack_known[4]={-1,-1,-1,-1};static bool unpack_followed=false;
+static int unpack_slot(GLenum name){
+    return name==GL_UNPACK_ROW_LENGTH?0:name==GL_UNPACK_ALIGNMENT?1:name==GL_UNPACK_SKIP_ROWS?2:name==GL_UNPACK_SKIP_PIXELS?3:-1;
+}
+static void forget_unpack(){for(GLint& v:unpack_known)v=-1;unpack_buffer=-1;}
+static void unpack_changed(GLenum name,GLint value){const int slot=unpack_slot(name);if(slot>=0)unpack_known[slot]=value>=0?value:-1;}
+static GLint unpack_value(GLenum name){
+    GLint& known=name==GL_PIXEL_UNPACK_BUFFER_BINDING?unpack_buffer:unpack_known[unpack_slot(name)];
+    if(known<0||!unpack_followed||!glew_state::installed)glGetIntegerv(name,&known);
+    return known;
+}
+static void (APIENTRY *real_pixel_store)(GLenum,GLint)=glPixelStorei;
+static void (APIENTRY *own_pixel_store)(GLenum,GLint)=glPixelStorei;
+static void (APIENTRY *own_pop_client_attrib)()=glPopClientAttrib;
+static void APIENTRY pixel_store_hook(GLenum name,GLint value){real_pixel_store(name,value);unpack_changed(name,value);}
+static void APIENTRY own_pixel_store_hook(GLenum name,GLint value){own_pixel_store(name,value);unpack_changed(name,value);}
+static void APIENTRY own_pop_client_attrib_hook(){own_pop_client_attrib();for(GLint& v:unpack_known)v=-1;}
+static void forget_state_of_context(){forget_bindings();forget_unpack();forget_target_shapes();}
 static void APIENTRY own_push_attrib_hook(GLbitfield mask){own_push_attrib(mask);pushed_attributes(own_attrib_stack,mask);}
 static void APIENTRY own_pop_attrib_hook(){own_pop_attrib();popped_attributes(own_attrib_stack);}
 static void (APIENTRY *real_push_attrib)(GLbitfield)=glPushAttrib;
@@ -617,8 +692,8 @@ static GLint sampled_binding(){
     if(unit<0){GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);return id;}
     GLint& known=unit_binding[unit];
     if(known<0){glGetIntegerv(GL_TEXTURE_BINDING_2D,&known);return known;}
-    static unsigned reads=0;
-    if(cache_check||(++reads&cache_sample_mask)==0){
+    static Sampler sampler;
+    if(cache_check||sampler.due()){
         GLint fresh=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&fresh);
         if(cache_check)++cache_check_stats.bindings;
         if(fresh!=known){
@@ -636,12 +711,16 @@ static GLint sampled_binding(){
     return known;
 }
 static bool own_texture_names_observed();
+// A texture whose settings are remembered has not been deleted.
+static GLint color_attachment(GLint fbo);
+static void engine_viewport(GLint* out);static bool engine_scissor_on();
+static bool texture_exists(GLuint id){return (parameters_persist()&&parameter_cache.count(id))||glIsTexture(id);}
 static TextureParameters bound_texture_parameters(GLuint id){
     if(!parameter_cache_enabled)return texture_parameters();
     auto found=parameter_cache.find(id);
     if(found!=parameter_cache.end()){
-        static unsigned parameter_reads=0;
-        if(cache_check||(++parameter_reads&cache_sample_mask)==0){
+        static Sampler sampler;
+        if(cache_check||sampler.due()){
             if(cache_check)++cache_check_stats.parameters;
             const auto fresh=texture_parameters();
             if(memcmp(&fresh,&found->second,sizeof(fresh))){
@@ -770,6 +849,10 @@ static bool native_texture_filter(GLuint program);
 static GLint tracked_program();
 static int current_field_id();      // the field the game is in, or -1 (defined with the engine's layout)
 static bool current_scene_is_field();
+// The mod gives one of the game's textures another image.
+static void mod_tex_image(GLenum target,GLint level,GLint format,GLsizei w,GLsizei h,GLint border,GLenum pixels,GLenum type,const void* data){
+    forget_target_texture(active_binding());real_tex_image(target,level,format,w,h,border,pixels,type,data);
+}
 namespace texture_dump {
 static int game_mode_now();
 static int state=-1;static unsigned written=0;static unsigned long long bytes_written=0;
@@ -977,7 +1060,7 @@ static bool hd_assemble(const BYTE* page,const uint32_t* tiles,BYTE* hd,const bo
 }
 static void resize_target(GLuint id,int w,int h,GLint format){
     GLint old=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);glBindTexture(GL_TEXTURE_2D,id);
-    real_tex_image(GL_TEXTURE_2D,0,format,w,h,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);glBindTexture(GL_TEXTURE_2D,old);
+    mod_tex_image(GL_TEXTURE_2D,0,format,w,h,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);glBindTexture(GL_TEXTURE_2D,old);
 }
 // What each page texture holds, worked out when the game uploads it (its buffer is at hand
 // then, and most pages are uploaded far more often than they are filtered).
@@ -1025,7 +1108,7 @@ static GLuint hd_keep(uint64_t content,const BYTE* hd){
         glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x812F);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,0x812F);
-        real_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,HD,HD,0,0x80E1,GL_UNSIGNED_BYTE,hd);
+        mod_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,HD,HD,0,0x80E1,GL_UNSIGNED_BYTE,hd);
     }
     hd_cache[content]=HdCached{texture,++hd_clock};return texture;
 }
@@ -1090,7 +1173,7 @@ static GLuint hd_direct_page(const HdKnown* info){
         kept=hd_direct.emplace(info->layout,HdDirect{texture,0,0,false,{},{},{},0}).first;++hd_direct_made;
     }
     hd_stale(texture);glBindTexture(GL_TEXTURE_2D,texture);unpack(0,4,0,0);
-    real_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,HD,HD,0,0x80E1,GL_UNSIGNED_BYTE,hd.data());
+    mod_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,HD,HD,0,0x80E1,GL_UNSIGNED_BYTE,hd.data());
     unpack(row,align,skip_rows,skip_pixels);
     GLint minify=0;glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,&minify);
     if(levels&&(minify==GL_LINEAR||minify==GL_LINEAR_MIPMAP_LINEAR)){
@@ -1130,7 +1213,7 @@ static GLuint hd_tile(uint32_t data){
         glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x812F);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,0x812F);
-        real_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,side,side,0,0x80E1,GL_UNSIGNED_BYTE,pixels);
+        mod_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,side,side,0,0x80E1,GL_UNSIGNED_BYTE,pixels);
     }
     glPixelStorei(GL_UNPACK_ROW_LENGTH,row);glPixelStorei(GL_UNPACK_ALIGNMENT,align);
     hd_tiles[data]=HdCached{texture,++hd_clock};return texture;
@@ -1148,9 +1231,9 @@ static void context_lost(){hd_cache.clear();hd_direct.clear();hd_tiles.clear();h
 static void uploaded(GLenum target,GLint level,GLsizei w,GLsizei h,GLenum format,GLenum type,const void* data){
     hd_sync();
     if(target==GL_TEXTURE_2D&&!level&&hd_pack_installed.load(std::memory_order_relaxed)){
-        GLint written=0,buffer=0,length=0,aligned=4,rows=0,pixels=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&written);
-        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&buffer);glGetIntegerv(GL_UNPACK_ROW_LENGTH,&length);glGetIntegerv(GL_UNPACK_ALIGNMENT,&aligned);
-        glGetIntegerv(GL_UNPACK_SKIP_ROWS,&rows);glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&pixels);
+        GLint written=0,buffer=0,length=0,aligned=4,rows=0,pixels=0;written=active_binding();
+        buffer=unpack_value(GL_PIXEL_UNPACK_BUFFER_BINDING);length=unpack_value(GL_UNPACK_ROW_LENGTH);aligned=unpack_value(GL_UNPACK_ALIGNMENT);
+        rows=unpack_value(GL_UNPACK_SKIP_ROWS);pixels=unpack_value(GL_UNPACK_SKIP_PIXELS);
         bg::touched(written);
         if(w!=256||h!=256||format!=0x80E1||type!=GL_UNSIGNED_BYTE||!data||buffer||rows||pixels){hd_last.erase(written);if(!bg::known.empty())bg::known.erase(written);}
         else{
@@ -1161,11 +1244,11 @@ static void uploaded(GLenum target,GLint level,GLsizei w,GLsizei h,GLenum format
     }
     if(hd_state<0)hd_open();
     if(hd_state<=0||target!=GL_TEXTURE_2D||level)return;
-    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);
+    const GLint id=active_binding();
     if(w!=256||h!=256||format!=0x80E1||type!=GL_UNSIGNED_BYTE||!data){hd_known.erase(id);return;}
     GLint pbo=0,row=0,align=4,skip_rows=0,skip_pixels=0;
-    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);glGetIntegerv(GL_UNPACK_ROW_LENGTH,&row);glGetIntegerv(GL_UNPACK_ALIGNMENT,&align);
-    glGetIntegerv(GL_UNPACK_SKIP_ROWS,&skip_rows);glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&skip_pixels);
+    pbo=unpack_value(GL_PIXEL_UNPACK_BUFFER_BINDING);row=unpack_value(GL_UNPACK_ROW_LENGTH);align=unpack_value(GL_UNPACK_ALIGNMENT);
+    skip_rows=unpack_value(GL_UNPACK_SKIP_ROWS);skip_pixels=unpack_value(GL_UNPACK_SKIP_PIXELS);
     if(pbo||skip_rows||skip_pixels){hd_known.erase(id);return;}
     const size_t line=(size_t(row?row:w)*4+align-1)/align*align;
     const double began=hd_now();++hd_uploads;
@@ -1191,6 +1274,14 @@ static void changed(){
 }
 // Around the one draw of the game's filter pass. With the filter's texel size set to nothing its
 // nine samples are the same texel and its arithmetic returns that texel exactly: a plain copy.
+// Where the game's filter program takes its picture and its settings: they belong to the link.
+struct FilterInputs{GLint tex=-1,params=-1;};
+static const FilterInputs& filter_inputs(GLuint program){
+    static std::unordered_map<GLuint,FilterInputs> kept;static unsigned version=0;
+    if(!deck_programs::available()||version!=deck_programs::last_generation){kept.clear();version=deck_programs::last_generation;}
+    const auto found=kept.find(program);if(found!=kept.end())return found->second;
+    return kept[program]={pGetUniformLocation(program,"tex"),pGetUniformLocation(program,"params")};
+}
 struct FilterPass{
     GLint location=-1,viewport[4]{},unit=0,source=0,active=0,filter_params=-1;GLfloat params[4]{};bool scissor=false,skip=false,resized=false,probe=false;
     struct Patch{uint32_t data;int place;};Patch patch[HD_FEWEST];int patches=0;
@@ -1207,13 +1298,13 @@ struct FilterPass{
         if(!(hd_passes%20000)){char t[260];snprintf(t,sizeof(t),"texture hd work: %u passes %.0f ms in all, %u uploads looked at %.0f ms (%u different pages), %u pages read back, targets given a new image %u (%u of them the same empty one), deleted %u\n",
             hd_passes,hd_pass_seconds*1000,hd_uploads,hd_upload_seconds*1000,hd_analysed,hd_readbacks,hd_respecified,hd_respecified_same,hd_deleted);log(t);}
         GLint fbo=0,attachment=0,pbo=0,pack=0,w=0,h=0;
-        const GLint tex=pGetUniformLocation(program,"tex"),where=pGetUniformLocation(program,"params");if(tex<0||where<0)return;
+        const FilterInputs& inputs=filter_inputs(GLuint(program));const GLint tex=inputs.tex,where=inputs.params;if(tex<0||where<0)return;
         pGetUniformiv(program,tex,&unit);if(unit<0||unit>=4)return;
-        glGetIntegerv(GL_ACTIVE_TEXTURE,&active);pActiveTexture(GL_TEXTURE0+unit);glGetIntegerv(GL_TEXTURE_BINDING_2D,&source);
+        active=tracked_active_texture();pActiveTexture(GL_TEXTURE0+unit);source=active_binding();
         if(installed&&source>0){
             // Remembered for the menu's switch: this target holds this page, filtered with these settings.
-            GLint drawn=0,to=0;glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&drawn);
-            if(drawn)pGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&to);
+            GLint to=0;const GLint drawn=bound_framebuffer(GL_DRAW_FRAMEBUFFER_BINDING);
+            if(drawn)to=color_attachment(drawn);
             if(to>0){
                 HdPair& pair=hd_pairs[to];pair.source=source;pGetUniformfv(program,where,pair.params);
                 const auto last=hd_last.find(source);pair.page=last==hd_last.end()?nullptr:last->second;
@@ -1224,7 +1315,7 @@ struct FilterPass{
         const auto known=hd_known.find(source);
         // The usual case by far: a page the pack has nothing for, and no target to give back.
         if(known!=hd_known.end()&&!known->second->pasted&&hd_targets.empty()){pActiveTexture(active);return;}
-        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);
+        pbo=unpack_value(GL_PIXEL_UNPACK_BUFFER_BINDING);glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);
         if(pbo||pack){pActiveTexture(active);return;}
         static std::vector<BYTE> page(256*256*4),hd(size_t(HD)*HD*4);int pasted=0;uint64_t content=0;bool have_page=false;
         const HdKnown* info=known!=hd_known.end()?known->second:nullptr;
@@ -1242,11 +1333,11 @@ struct FilterPass{
             }
         }
         if(info){pasted=info->pasted;content=info->content;}
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);
-        if(fbo)pGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&attachment);
+        fbo=bound_framebuffer(GL_DRAW_FRAMEBUFFER_BINDING);
+        if(fbo)attachment=color_attachment(fbo);
         if(attachment<=0){pActiveTexture(active);return;}
         auto target=hd_targets.find(attachment);
-        glGetIntegerv(GL_VIEWPORT,viewport);
+        engine_viewport(viewport);
         bool sharp=pasted>0;Enlarged fresh_target{HD,HD,0,0,0,0};
         const bool few=info&&info->few;if(few&&hd_flip==-2)sharp=false;
         // Only the pass that fills its whole target is understood.
@@ -1277,12 +1368,12 @@ struct FilterPass{
             // An ordinary page into a target that held a sharp one: back to the size the game gave it.
             if(target!=hd_targets.end()&&!viewport[0]&&!viewport[1]&&viewport[2]==target->second.old_w&&viewport[3]==target->second.old_h){
                 glBindTexture(GL_TEXTURE_2D,attachment);
-                real_tex_image(GL_TEXTURE_2D,0,target->second.format,target->second.old_w,target->second.old_h,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);hd_targets.erase(target);
+                mod_tex_image(GL_TEXTURE_2D,0,target->second.format,target->second.old_w,target->second.old_h,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);hd_targets.erase(target);
             }
             glBindTexture(GL_TEXTURE_2D,source);pActiveTexture(active);return;
         }
         if(target==hd_targets.end()){
-            glBindTexture(GL_TEXTURE_2D,attachment);real_tex_image(GL_TEXTURE_2D,0,fresh_target.format,HD,HD,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);
+            glBindTexture(GL_TEXTURE_2D,attachment);mod_tex_image(GL_TEXTURE_2D,0,fresh_target.format,HD,HD,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);
             target=hd_targets.emplace(attachment,fresh_target).first;
         }
         if(few){
@@ -1290,7 +1381,7 @@ struct FilterPass{
             target->second.content=0;
             for(int i=0;i<HP*HP&&patches<HD_FEWEST;++i)if(info->tiles[i]!=0xFFFFFFFFu)patch[patches++]={info->tiles[i],i};
             glBindTexture(GL_TEXTURE_2D,source);pActiveTexture(active);
-            scissor=glIsEnabled(GL_SCISSOR_TEST)!=0;if(scissor)glDisable(GL_SCISSOR_TEST);
+            scissor=engine_scissor_on();if(scissor)glDisable(GL_SCISSOR_TEST);
             glViewport(0,0,HD,HD);resized=true;filter_params=where;
             return;
         }
@@ -1305,7 +1396,7 @@ struct FilterPass{
         // The pass now samples the sharp page: it stays bound to the filter's unit for this one draw.
         pActiveTexture(active);
         pGetUniformfv(program,where,params);const GLfloat copy[4]={1e9f,1e9f,params[2],params[3]};pUniform4fv(where,1,copy);
-        scissor=glIsEnabled(GL_SCISSOR_TEST)!=0;if(scissor)glDisable(GL_SCISSOR_TEST);
+        scissor=engine_scissor_on();if(scissor)glDisable(GL_SCISSOR_TEST);
         glViewport(0,0,HD,HD);location=where;resized=true;
         ++hd_sharp;hd_pasted+=pasted;hd_seconds+=hd_now()-began;
         if(hd_sharp==1||!(hd_sharp%25)){char line[260];snprintf(line,sizeof(line),"texture hd: %u filter passes, %u given a sharp page and %u already there (%u from the card, %u tiles from the pack), %.2f ms each, %u targets enlarged, %u pages kept\n",
@@ -1320,7 +1411,7 @@ struct FilterPass{
         glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x812F);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,0x812F);
-        real_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,2,2,0,0x80E1,GL_UNSIGNED_BYTE,probe);
+        mod_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,2,2,0,0x80E1,GL_UNSIGNED_BYTE,probe);
         glPixelStorei(GL_UNPACK_ROW_LENGTH,row);glPixelStorei(GL_UNPACK_ALIGNMENT,align);
         glViewport(0,0,2,2);draw();
         glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&fbo);glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&reading);
@@ -1521,7 +1612,7 @@ static const HdPart* hd_part_find(const BYTE* data,size_t line,int w,int h){
 // reuses its texture names freely, a filter target one moment and a page the next.
 static void specified(GLsizei w,GLsizei h,const void* data){
     if(hd_doubled.empty()&&hd_targets.empty()&&hd_pairs.empty()&&hd_pieces.empty())return;
-    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);hd_doubled.erase(id);hd_pairs.erase(id);if(!hd_pieces.empty())forget_pieces(id);
+    const GLint id=active_binding();hd_doubled.erase(id);hd_pairs.erase(id);if(!hd_pieces.empty())forget_pieces(id);
     const auto target=hd_targets.find(id);
     if(target!=hd_targets.end()){++hd_respecified;if(!data&&w==target->second.old_w&&h==target->second.old_h)++hd_respecified_same;hd_targets.erase(target);}
 }
@@ -1532,12 +1623,12 @@ static bool part(GLenum target,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,G
     if((hd_parts_state<=0&&hd_doubled.empty()&&hd_pieces.empty())||target!=GL_TEXTURE_2D||level||!data||w<=0||h<=0||w>2048||h>2048||type!=GL_UNSIGNED_BYTE||(format!=GL_RGBA&&format!=0x80E1))return false;
     const bool candidate=hd_parts_state>0&&format==GL_RGBA&&hd_part_sizes.count((uint32_t(w)<<16)|uint32_t(h));
     if(!candidate&&hd_doubled.empty()&&hd_pieces.empty())return false;
-    GLint id=0;glGetIntegerv(GL_TEXTURE_BINDING_2D,&id);
+    const GLint id=active_binding();
     auto doubled=hd_doubled.find(id);auto pieces=hd_pieces.find(id);
     if(doubled==hd_doubled.end()&&pieces==hd_pieces.end()&&!candidate)return false;
     GLint pbo=0,pack=0,row=0,align=4,skip_rows=0,skip_pixels=0;
-    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&pbo);glGetIntegerv(GL_UNPACK_ROW_LENGTH,&row);glGetIntegerv(GL_UNPACK_ALIGNMENT,&align);
-    glGetIntegerv(GL_UNPACK_SKIP_ROWS,&skip_rows);glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&skip_pixels);
+    pbo=unpack_value(GL_PIXEL_UNPACK_BUFFER_BINDING);row=unpack_value(GL_UNPACK_ROW_LENGTH);align=unpack_value(GL_UNPACK_ALIGNMENT);
+    skip_rows=unpack_value(GL_UNPACK_SKIP_ROWS);skip_pixels=unpack_value(GL_UNPACK_SKIP_PIXELS);
     if(pbo||skip_rows||skip_pixels)return false;
     const size_t line=size_t(row?row:w)*4;
     const HdPart* found=candidate?hd_part_find((const BYTE*)data,line,w,h):nullptr;
@@ -1568,7 +1659,7 @@ static bool part(GLenum target,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,G
         glPixelStorei(GL_PACK_ROW_LENGTH,pack_row);glPixelStorei(GL_PACK_ALIGNMENT,pack_align);
         hd_stretch(old.data(),size_t(tw)*4,tw,th,out.data());
         glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
-        real_tex_image(GL_TEXTURE_2D,0,internal,2*tw,2*th,0,GL_RGBA,GL_UNSIGNED_BYTE,out.data());
+        mod_tex_image(GL_TEXTURE_2D,0,internal,2*tw,2*th,0,GL_RGBA,GL_UNSIGNED_BYTE,out.data());
         glPixelStorei(GL_UNPACK_ROW_LENGTH,row);glPixelStorei(GL_UNPACK_ALIGNMENT,align);
         doubled=hd_doubled.emplace(id,Doubled{tw,th}).first;
     }
@@ -1605,7 +1696,7 @@ static void hd_again_pages(){
     };
     // The page goes into a texture of the mod's own, sampled the way the game samples the one it uploads pages into.
     static GLuint scratch=0;static std::vector<BYTE> hd(size_t(HD)*HD*4);
-    if(!scratch){glGenTextures(1,&scratch);glBindTexture(GL_TEXTURE_2D,scratch);real_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,256,256,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);}
+    if(!scratch){glGenTextures(1,&scratch);glBindTexture(GL_TEXTURE_2D,scratch);mod_tex_image(GL_TEXTURE_2D,0,GL_RGBA8,256,256,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);}
     unsigned sharpened=0,patched=0,restored=0,stale=0,gone=0,other=0,plain=0;
     for(auto& entry:hd_pairs){
         const GLint target=entry.first;const HdPair& pair=entry.second;
@@ -1628,12 +1719,12 @@ static void hd_again_pages(){
                 glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&fresh.old_w);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&fresh.old_h);
                 glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_INTERNAL_FORMAT,&fresh.format);
                 if(fresh.old_w<=0||fresh.old_h<=0)continue;
-                real_tex_image(GL_TEXTURE_2D,0,fresh.format,HD,HD,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);
+                mod_tex_image(GL_TEXTURE_2D,0,fresh.format,HD,HD,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);
                 enlarged=hd_targets.emplace(target,fresh).first;
             }
         }else{
             tw=enlarged->second.old_w;th=enlarged->second.old_h;glBindTexture(GL_TEXTURE_2D,target);
-            real_tex_image(GL_TEXTURE_2D,0,enlarged->second.format,tw,th,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);hd_targets.erase(enlarged);
+            mod_tex_image(GL_TEXTURE_2D,0,enlarged->second.format,tw,th,0,0x80E1,GL_UNSIGNED_BYTE,nullptr);hd_targets.erase(enlarged);
         }
         pFramebufferTexture2D(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
         const GLfloat copy[4]={1e9f,1e9f,pair.params[2],pair.params[3]};
@@ -1701,7 +1792,7 @@ static void hd_again_parts(){
             small.resize(size_t(tw)*th*4);large.resize(size_t(tw)*th*16);
             glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,small.data());
             hd_stretch(small.data(),size_t(tw)*4,tw,th,large.data());
-            real_tex_image(GL_TEXTURE_2D,0,internal,2*tw,2*th,0,GL_RGBA,GL_UNSIGNED_BYTE,large.data());
+            mod_tex_image(GL_TEXTURE_2D,0,internal,2*tw,2*th,0,GL_RGBA,GL_UNSIGNED_BYTE,large.data());
             hd_doubled.emplace(id,Doubled{tw,th});
             for(const auto& piece:entry.second){
                 if(piece.x+piece.w>tw||piece.y+piece.h>th)continue;
@@ -1723,7 +1814,7 @@ static void hd_again_parts(){
             for(int y=0;y<th;++y)for(int x=0;x<tw;++x)for(int k=0;k<4;++k){
                 const BYTE* p=&large[(size_t(2*y)*w+2*x)*4+k];small[(size_t(y)*tw+x)*4+k]=BYTE((p[0]+p[4]+p[size_t(w)*4]+p[size_t(w)*4+4]+2)>>2);
             }
-            real_tex_image(GL_TEXTURE_2D,0,internal,tw,th,0,GL_RGBA,GL_UNSIGNED_BYTE,small.data());
+            mod_tex_image(GL_TEXTURE_2D,0,internal,tw,th,0,GL_RGBA,GL_UNSIGNED_BYTE,small.data());
             const auto kept=hd_pieces.find(id);
             if(kept!=hd_pieces.end())for(const auto& piece:kept->second){
                 if(piece.x+piece.w>tw||piece.y+piece.h>th)continue;
@@ -1752,7 +1843,7 @@ static void frame_end(){
 static void APIENTRY tex_image_hook(GLenum target,GLint level,GLint format,GLsizei w,GLsizei h,GLint border,GLenum pixel_format,GLenum type,const void*data){
     texture_dump::see("image",target,level,0,0,w,h,pixel_format,type,data);texture_dump::uploaded(target,level,w,h,pixel_format,type,data);
     if(target==GL_TEXTURE_2D&&!level)texture_dump::specified(w,h,data);
-    invalidate_texture(target);
+    invalidate_texture(target);if(target==GL_TEXTURE_2D)forget_target_texture(active_binding());
     real_tex_image(target,level,format,w,h,border,pixel_format,type,data);
 }
 static void APIENTRY tex_subimage_hook(GLenum target,GLint level,GLint x,GLint y,GLsizei w,GLsizei h,GLenum format,GLenum type,const void*data){
@@ -1763,13 +1854,13 @@ static void APIENTRY tex_subimage_hook(GLenum target,GLint level,GLint x,GLint y
 }
 static void APIENTRY copy_tex_hook(GLenum target,GLint level,GLenum format,GLint x,GLint y,GLsizei w,GLsizei h,GLint border){
     texture_dump::changed();if(target==GL_TEXTURE_2D&&!level)texture_dump::specified(w,h,nullptr);
-    invalidate_texture(target);real_copy_tex(target,level,format,x,y,w,h,border);
+    invalidate_texture(target);if(target==GL_TEXTURE_2D)forget_target_texture(active_binding());real_copy_tex(target,level,format,x,y,w,h,border);
 }
 // A texture name can return with new parameters after a delete. Forget
 // every name the engine, GLEW or the mod itself creates or deletes.
 static void forget_texture_names(GLsizei count,const GLuint* ids){
     if(ids)for(GLsizei i=0;i<count;i++){
-        parameter_cache.erase(ids[i]);texture_dump::forget(GLint(ids[i]));
+        parameter_cache.erase(ids[i]);texture_dump::forget(GLint(ids[i]));forget_target_texture(GLint(ids[i]));
         // Deleting a bound texture binds zero in its place.
         for(auto& b:unit_binding)if(b==GLint(ids[i]))b=-1;
     }
@@ -1816,6 +1907,7 @@ struct FixedRead {
     GLfloat alpha_ref,clear_color[4],offset_factor,offset_units,line_width,point_size;
 };
 static bool fixed_cache_enabled=false,fixed_cache_valid=false;
+static bool engine_state_keeps=true; // engine_state_kept, further down
 // query_count diagnostics: full reads and what forgot the cached state.
 static unsigned fixed_full_reads=0,fixed_forgets[8]={};
 // Values the GLEW observers follow; read from the driver when unknown.
@@ -1831,7 +1923,6 @@ static GLint tracked_program(){return tracked_value(glew_state::program,GL_CURRE
 static GLint tracked_array_buffer(){return tracked_value(glew_state::array_buffer,GL_ARRAY_BUFFER_BINDING);}
 static GLint tracked_element_buffer(){return tracked_value(glew_state::element_buffer,GL_ELEMENT_ARRAY_BUFFER_BINDING);}
 static FixedRead fixed_cache;
-static unsigned fixed_cache_reads=0;
 // Both stencil faces, followed through the engine's stencil calls. Masks
 // keep their bits as the driver returns them; a reference out of the 8-bit
 // range, which the driver clamps, is read again instead. A driver that
@@ -1848,6 +1939,8 @@ static void texture_dump::bg::rects_changed(const GLint* viewport,const GLint* b
     if(box)memcpy(fixed_cache.scissor,box,sizeof(fixed_cache.scissor));
 }
 static void forget_fixed_state(){++fixed_forgets[0];fixed_cache_valid=false;stencil_cache.known=false;matrix_cache.mode_known=matrix_cache.model=matrix_cache.projection=matrix_cache.texture=false;glew_state::forget();}
+static void engine_viewport(GLint* out){if(fixed_cache_enabled&&fixed_cache_valid)memcpy(out,fixed_cache.viewport,sizeof(fixed_cache.viewport));else glGetIntegerv(GL_VIEWPORT,out);}
+static bool engine_scissor_on(){return (fixed_cache_enabled&&fixed_cache_valid?fixed_cache.scissor_on:glIsEnabled(GL_SCISSOR_TEST))!=0;}
 static FixedRead read_fixed_state(){
     FixedRead f;memset(&f,0,sizeof(f));
     for(int j=0;j<6;j++)f.clip|=glIsEnabled(GL_CLIP_PLANE0+j);
@@ -1878,7 +1971,8 @@ static const FixedRead* cached_fixed_state(){
     if(!fixed_cache_enabled)return nullptr;
     if(!fixed_cache_valid){++fixed_full_reads;fixed_cache=read_fixed_state();fixed_cache_valid=true;return &fixed_cache;}
     // Verify a sample of cached reads, and every one in the diagnostic check.
-    if(cache_check||(++fixed_cache_reads&cache_sample_mask)==0){
+    static Sampler sampler;
+    if(cache_check||sampler.due()){
         const FixedRead fresh=read_fixed_state();
         if(cache_check)++cache_check_stats.fixed;
         if(glew_state::installed){
@@ -1954,8 +2048,8 @@ static const GLint (*cached_stencil())[7]{
     if(!stencil_cache_enabled||!glew_state::installed)return nullptr;
     auto& c=stencil_cache;
     if(!c.known){read_stencil(c.face);c.known=true;return c.face;}
-    static unsigned reads=0;
-    if(cache_check||(++reads&cache_sample_mask)==0){
+    static Sampler sampler;
+    if(cache_check||sampler.due()){
         GLint fresh[2][7];read_stencil(fresh);
         if(cache_check)++cache_check_stats.stencil;
         if(memcmp(fresh,c.face,sizeof(fresh))){
@@ -1980,7 +2074,7 @@ static const GLint (*cached_stencil())[7]{
 }
 static State get_state(RasterExtra* extra=nullptr,bool stencil_clear=false,unsigned* inputs=nullptr,bool terrain_draw=false) {
     State s{};
-    const FixedRead* fixed=terrain_draw?nullptr:cached_fixed_state();
+    const FixedRead* fixed=terrain_draw&&!engine_state_keeps?nullptr:cached_fixed_state();
     GLint active;
     if(fixed)active=tracked_active_texture();else glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
     if(extra){
@@ -2175,7 +2269,7 @@ static void set_state(const State&s,const State* prior,bool restore_view,Sampler
         const TextureState* previous_unit=samplers&&prior?&prior->texture[j]:nullptr;
         if(!previous_unit||t.enabled!=previous_unit->enabled)cap(GL_TEXTURE_2D,t.enabled);
         auto replacement=replay_textures.find(t.id);
-        GLuint texture=t.copy?t.copy->id:(replacement!=replay_textures.end()?replacement->second:(glIsTexture(t.id)?t.id:0));
+        GLuint texture=t.copy?t.copy->id:(replacement!=replay_textures.end()?replacement->second:(texture_exists(t.id)?t.id:0));
         glBindTexture(GL_TEXTURE_2D,texture);
         if(!previous_unit||t.env!=previous_unit->env)glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,t.env);
         if(texture){
@@ -2231,12 +2325,12 @@ static bool native_texture_filter(GLuint program){
 static bool bake_texture_pass(GLuint attachment){
     auto target=building.targets.find(attachment);
     if(!attachment||(target!=building.targets.end()&&target->second.active))return false;
-    GLint program=0;glGetIntegerv(GL_CURRENT_PROGRAM,&program);
+    const GLint program=tracked_program();
     if(!native_texture_filter(program))return false;
-    GLint unit=0,active=0,source=0;GLint location=pGetUniformLocation(program,"tex");
+    GLint unit=0;const GLint location=texture_dump::filter_inputs(GLuint(program)).tex;
     if(location<0)return false;
     pGetUniformiv(program,location,&unit);if(unit<0||unit>=4)return false;
-    glGetIntegerv(GL_ACTIVE_TEXTURE,&active);pActiveTexture(GL_TEXTURE0+unit);glGetIntegerv(GL_TEXTURE_BINDING_2D,&source);pActiveTexture(active);
+    const GLint active=tracked_active_texture();pActiveTexture(GL_TEXTURE0+unit);const GLint source=active_binding();pActiveTexture(active);
     auto upstream=building.targets.find(source);
     if(upstream!=building.targets.end()&&upstream->second.active)return false;
     // The native pass is still executed. Consumers freeze its output on use.
@@ -2292,7 +2386,41 @@ static int game_mode();
 // well: only one of the four pictures the game makes carries its menus and numbers. Decided at
 // each swap for the frame that follows, so a frame is captured whole or not at all.
 static bool engine_battle_capture=false;
-static bool native_deck_frame(){return deck_renderer&&!display_settings.wide&&!engine_battle_capture;}
+static bool native_deck_frame(){return deck_renderer&&!wide_picture()&&!engine_battle_capture;}
+// The engine's state, followed call by call, holds from one frame to the next. Now and then a frame
+// begins by comparing part of it with the driver. If something changed it unseen (an overlay, for
+// one) it is read again at every frame, as long as the game runs.
+static bool client_arrays_differ();
+static void forget_client_arrays();
+static bool engine_state_kept(){
+    if(!engine_state_keeps)return false;
+    if(!fixed_cache_enabled||!glew_state::installed||!binding_tracking||!own_texture_state)return false;
+    static unsigned frames=0;++frames;
+    if(!cache_check&&frames%16)return true;
+    const char* differs=nullptr;
+    auto integer=[](GLenum name){GLint v=0;glGetIntegerv(name,&v);return v;};
+    for(unsigned part=0;part<5&&!differs;++part){
+        if(!cache_check&&part!=frames/16%5)continue;
+        if(part==0&&fixed_cache_valid){const FixedRead fresh=read_fixed_state();if(memcmp(&fresh,&fixed_cache,sizeof(fresh)))differs="fixed state";}
+        if(part==1){
+            const std::pair<GLint,GLenum> known[]={{glew_state::active,GL_ACTIVE_TEXTURE},{glew_state::client,GL_CLIENT_ACTIVE_TEXTURE},{glew_state::program,GL_CURRENT_PROGRAM},
+                {glew_state::array_buffer,GL_ARRAY_BUFFER_BINDING},{glew_state::element_buffer,GL_ELEMENT_ARRAY_BUFFER_BINDING},{unpack_buffer,GL_PIXEL_UNPACK_BUFFER_BINDING},
+                {unpack_known[0],GL_UNPACK_ROW_LENGTH},{unpack_known[1],GL_UNPACK_ALIGNMENT},{unpack_known[2],GL_UNPACK_SKIP_ROWS},{unpack_known[3],GL_UNPACK_SKIP_PIXELS}};
+            for(const auto& k:known)if(k.first>=0&&integer(k.second)!=k.first)differs="buffers or program";
+        }
+        if(part==2){
+            const auto& mc=matrix_cache;float m[16];
+            if(mc.mode_known&&integer(GL_MATRIX_MODE)!=mc.mode)differs="matrix mode";
+            if(mc.model){glGetFloatv(GL_MODELVIEW_MATRIX,m);if(memcmp(m,mc.m,sizeof(m)))differs="model matrix";}
+            if(mc.projection){glGetFloatv(GL_PROJECTION_MATRIX,m);if(memcmp(m,mc.p,sizeof(m)))differs="projection matrix";}
+        }
+        if(part==3&&stencil_cache.known){GLint fresh[2][7];read_stencil(fresh);if(memcmp(fresh,stencil_cache.face,sizeof(fresh)))differs="stencil";}
+        if(part==4&&client_arrays_differ())differs="client arrays";
+    }
+    if(!differs)return true;
+    char line[160];snprintf(line,sizeof(line),"engine state changed between frames (%s); it is read again at each frame\n",differs);log(line);
+    engine_state_keeps=false;forget_client_arrays();forget_unpack();return false;
+}
 struct ReadableRegion { uintptr_t begin=0,end=0; };
 struct CaptureRegions { ReadableRegion indices,arrays[7]; };
 static thread_local CaptureRegions capture_regions;
@@ -2306,9 +2434,40 @@ static GLint color_attachment(GLint fbo){
     if(hit&&cache_check){++attachment_checks;attachment_mismatches+=name!=c.texture;}
     c.known=true;c.fbo=fbo;c.texture=name;return name;
 }
+// What the engine attached to each of its framebuffers: asked once, until it attaches something
+// else there or gives the texture another image.
+struct TargetShape {GLint texture=0,w=0,h=0,format=0,depth_name=0;bool depth=false,stencil=false;
+    bool operator==(const TargetShape& o)const{return texture==o.texture&&w==o.w&&h==o.h&&format==o.format&&depth_name==o.depth_name&&depth==o.depth&&stencil==o.stencil;}};
+static std::unordered_map<GLint,TargetShape> target_shapes;
+static void forget_target_shapes(){target_shapes.clear();}
+static void forget_target_texture(GLint id){for(auto it=target_shapes.begin();it!=target_shapes.end();)if(it->second.texture==id||it->second.depth_name==id)it=target_shapes.erase(it);else ++it;}
+static TargetShape read_target_shape(GLint attachment){
+    TargetShape s;GLint type=0,level=0,depth_type=0,st=0;s.texture=attachment;
+    auto ask=[](GLenum at,GLenum what,GLint* out){pGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,at,what,out);};
+    ask(GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&type);
+    ask(GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&depth_type);
+    demand(type==GL_TEXTURE&&attachment>0,"offscreen color is not a texture");
+    ask(GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL,&level);demand(level==0,"offscreen mip target unsupported");
+    ask(GL_STENCIL_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&st);
+    s.depth=depth_type!=GL_NONE;s.stencil=st!=GL_NONE;demand(!s.stencil||s.depth,"stencil target without depth unsupported");
+    if(depth_type==GL_TEXTURE){ask(GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&s.depth_name);demand(s.depth_name>0,"depth texture missing");}
+    const GLint before=active_binding();glBindTexture(GL_TEXTURE_2D,attachment);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&s.w);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&s.h);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_INTERNAL_FORMAT,&s.format);
+    glBindTexture(GL_TEXTURE_2D,before);return s;
+}
+static TargetShape target_shape(GLint fbo,GLint attachment){
+    if(!engine_state_keeps||!glew_state::installed||!world_bindings::tracked||!parameters_persist()){target_shapes.clear();return read_target_shape(attachment);}
+    const auto found=target_shapes.find(fbo);static Sampler sampler;
+    const bool known=found!=target_shapes.end()&&found->second.texture==attachment;
+    if(known&&!cache_check&&!sampler.due())return found->second;
+    const TargetShape fresh=read_target_shape(attachment);
+    if(known&&!(fresh==found->second))log("target shape mismatch\n");
+    return target_shapes[fbo]=fresh;
+}
 static bool capture_start(Op* clear=nullptr) {
     if(inside)return false;
-    if(!display_settings.wide&&!engine_battle_capture&&(deck_renderer||!display_settings.atlas))return false;
+    if(!wide_picture()&&!engine_battle_capture&&(deck_renderer||!display_settings.atlas))return false;
     const auto active_context=wglGetCurrentContext();if(!active_context)return false;
     if(!loaded&&!initialize_gl())return false;
     if(GetCurrentThreadId()!=thread||active_context!=context)return false;
@@ -2316,7 +2475,7 @@ static bool capture_start(Op* clear=nullptr) {
     if(!building.started){RECT r{};demand(GetClientRect(WindowFromDC(dc),&r),"no drawable");
         building.w=r.right;building.h=r.bottom;demand(r.right>0&&r.bottom>0&&r.right<=8192&&r.bottom<=8192,"drawable extent unsupported");
         if(engine_battle_capture)capture_regions={};
-        {attachment_cache.known=false;world_bindings::begin_frame();glew_state::intact();if(!parameters_persist()){++parameter_events.frame;parameter_cache.clear();}forget_bindings();forget_fixed_state();}
+        {attachment_cache.known=false;world_bindings::begin_frame();glew_state::intact();if(!parameters_persist()){++parameter_events.frame;parameter_cache.clear();}if(!engine_state_kept()){forget_bindings();forget_fixed_state();}}
         building.started=true;}
     GLint fbo=0;
     {
@@ -2346,28 +2505,20 @@ static bool capture_start(Op* clear=nullptr) {
     auto&target=building.targets[capture_target];
     if(!target.active){
         target.w=building.w;target.h=building.h;target.depth=true;target.stencil=stencil_bits>0;target.texture=0;target.format=GL_RGBA8;
-        if(fbo){GLint type=0,name=attachment,level=0,depth_type=0;
-            pGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&type);
-            pGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&depth_type);
-            demand(type==GL_TEXTURE&&name>0,"offscreen color is not a texture");
-            pGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL,&level);demand(level==0,"offscreen mip target unsupported");
-            GLint st=0;pGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,GL_STENCIL_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&st);
-            target.texture=name;target.depth=depth_type!=GL_NONE;target.stencil=st!=GL_NONE;demand(!target.stencil||target.depth,"stencil target without depth unsupported");
-            if(depth_type==GL_TEXTURE){
-                GLint depth_name=0;
-                pGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&depth_name);
-                demand(depth_name>0,"depth texture missing");
-                building.depth_texture_for_target[capture_target]=GLuint(depth_name);
-                texture_cache.erase(GLuint(depth_name));
+        if(fbo){
+            const TargetShape shape=target_shape(fbo,attachment);
+            target.texture=attachment;target.depth=shape.depth;target.stencil=shape.stencil;
+            if(shape.depth_name){
+                building.depth_texture_for_target[capture_target]=GLuint(shape.depth_name);
+                texture_cache.erase(GLuint(shape.depth_name));
             }
             if(target.depth)for(const auto&entry:building.framebuffer_for_target)
                 demand(entry.second!=(GLuint)fbo||entry.first==capture_target,"reattached depth target unsupported");
-            texture_cache.erase(name);
-            GLint old_tex;glGetIntegerv(GL_TEXTURE_BINDING_2D,&old_tex);glBindTexture(GL_TEXTURE_2D,name);
-            glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&target.w);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&target.h);
-            GLint format;glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_INTERNAL_FORMAT,&format);target.format=format;
-            glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,&target.min_filter);glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,&target.mag_filter);
-            glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,&target.wrap_s);glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,&target.wrap_t);
+            texture_cache.erase(attachment);
+            target.w=shape.w;target.h=shape.h;const GLint format=target.format=shape.format;
+            const GLint old_tex=active_binding();glBindTexture(GL_TEXTURE_2D,attachment);
+            const TextureParameters sampling=bound_texture_parameters(GLuint(attachment));
+            target.min_filter=sampling.min_filter;target.mag_filter=sampling.mag_filter;target.wrap_s=sampling.wrap_s;target.wrap_t=sampling.wrap_t;
             glBindTexture(GL_TEXTURE_2D,old_tex);
             demand(target.w>0&&target.h>0&&target.w<=8192&&target.h<=8192,"offscreen texture dimensions unsupported");
             demand(format==GL_RGBA8||format==GL_RGB8||format==GL_RGBA||format==GL_RGB||format==GL_SRGB8_ALPHA8,"offscreen color format unsupported");
@@ -2449,7 +2600,8 @@ static Array array(GLenum enable,GLenum pointer,GLenum size,GLenum type,GLenum s
 // one frame. Every swap and every presentation by the mod forgets it.
 struct ArrayShadow {bool valid=false;RawArray pos,color,normal,uv[4];};
 static ArrayShadow array_shadow;
-static void forget_client_arrays(){array_shadow.valid=false;}
+static std::unordered_map<GLint,ArrayShadow> array_objects;
+static void forget_client_arrays(){array_shadow.valid=false;array_objects.clear();}
 static bool array_shadow_enabled=false;
 static RawArray query_texcoord_array(int unit,bool complete){
     pClientActiveTexture(GL_TEXTURE0+unit);
@@ -2462,6 +2614,13 @@ static ArrayShadow query_array_shadow(){
     s.normal=query_array(GL_NORMAL_ARRAY,GL_NORMAL_ARRAY_POINTER,0,GL_NORMAL_ARRAY_TYPE,GL_NORMAL_ARRAY_STRIDE,GL_NORMAL_ARRAY_BUFFER_BINDING,true);
     for(int j=0;j<4;j++)s.uv[j]=query_texcoord_array(j,true);
     pClientActiveTexture(client);s.valid=true;return s;
+}
+static bool client_arrays_differ(){
+    if(!array_shadow.valid)return false;
+    const ArrayShadow fresh=query_array_shadow();
+    bool same=fresh.pos==array_shadow.pos&&fresh.color==array_shadow.color&&fresh.normal==array_shadow.normal;
+    for(int j=0;j<4;j++)same=same&&fresh.uv[j]==array_shadow.uv[j];
+    return !same;
 }
 static void (APIENTRY *real_vertex_pointer)(GLint,GLenum,GLsizei,const void*)=glVertexPointer;
 static void (APIENTRY *real_color_pointer)(GLint,GLenum,GLsizei,const void*)=glColorPointer;
@@ -2669,8 +2828,23 @@ static PFNGLGETPROGRAMIVPROC counted_GetProgramiv;static void APIENTRY diagnosti
 static PFNGLGETACTIVEUNIFORMPROC counted_GetActiveUniform;static void APIENTRY diagnostic_GetActiveUniform(GLuint a,GLuint b,GLsizei c,GLsizei* d,GLint* e,GLenum* f,GLchar* g){diagnostic_query(0x80000u|3);counted_GetActiveUniform(a,b,c,d,e,f,g);}
 static PFNGLGETACTIVEATTRIBPROC counted_GetActiveAttrib;static void APIENTRY diagnostic_GetActiveAttrib(GLuint a,GLuint b,GLsizei c,GLsizei* d,GLint* e,GLenum* f,GLchar* g){diagnostic_query(0x80000u|4);counted_GetActiveAttrib(a,b,c,d,e,f,g);}
 static PFNGLGETUNIFORMLOCATIONPROC counted_GetUniformLocation;static GLint APIENTRY diagnostic_GetUniformLocation(GLuint a,const GLchar* b){diagnostic_query(0x80005u);return counted_GetUniformLocation(a,b);}
+static PFNGLGETFRAMEBUFFERATTACHMENTPARAMETERIVPROC counted_Attachment;static void APIENTRY diagnostic_Attachment(GLenum a,GLenum b,GLenum c,GLint* d){diagnostic_query(0x80006u);counted_Attachment(a,b,c,d);}
+static PFNGLCHECKFRAMEBUFFERSTATUSPROC counted_Status;static GLenum APIENTRY diagnostic_Status(GLenum a){diagnostic_query(0x80007u);return counted_Status(a);}
+static void (APIENTRY *real_get_level)(GLenum,GLint,GLenum,GLint*)=glGetTexLevelParameteriv;static void APIENTRY diagnostic_get_level(GLenum a,GLint b,GLenum c,GLint* d){diagnostic_query(0x100000u|c);real_get_level(a,b,c,d);}
+static void (APIENTRY *real_get_tex_parameterfv)(GLenum,GLenum,GLfloat*)=glGetTexParameterfv;static void APIENTRY diagnostic_get_tex_parameterfv(GLenum a,GLenum b,GLfloat* c){diagnostic_query(0x40000u|b);real_get_tex_parameterfv(a,b,c);}
+static void (APIENTRY *real_get_env)(GLenum,GLenum,GLint*)=glGetTexEnviv;static void APIENTRY diagnostic_get_env(GLenum a,GLenum b,GLint* c){diagnostic_query(0x200000u|b);real_get_env(a,b,c);}
+static void (APIENTRY *real_get_doublev)(GLenum,GLdouble*)=glGetDoublev;static void APIENTRY diagnostic_get_doublev(GLenum a,GLdouble* b){diagnostic_query(a);real_get_doublev(a,b);}
+static GLenum (APIENTRY *real_get_error)()=glGetError;static GLenum APIENTRY diagnostic_get_error(){diagnostic_query(0x400000u);return real_get_error();}
+static GLboolean (APIENTRY *real_is_texture)(GLuint)=glIsTexture;static GLboolean APIENTRY diagnostic_is_texture(GLuint a){diagnostic_query(0x800000u);return real_is_texture(a);}
+static bool hook(HMODULE,const char*,const char*,void*,void**);
 static void count_shader_queries(){
     if(pGetUniformfv==diagnostic_GetUniformfv)return;
+    {HMODULE self=nullptr;GetModuleHandleExA(6,(LPCSTR)&diagnostic_get_integerv,&self);
+    hook(self,"OPENGL32.dll","glGetTexLevelParameteriv",(void*)diagnostic_get_level,(void**)&real_get_level);hook(self,"OPENGL32.dll","glGetTexParameterfv",(void*)diagnostic_get_tex_parameterfv,(void**)&real_get_tex_parameterfv);
+    hook(self,"OPENGL32.dll","glGetTexEnviv",(void*)diagnostic_get_env,(void**)&real_get_env);hook(self,"OPENGL32.dll","glGetDoublev",(void*)diagnostic_get_doublev,(void**)&real_get_doublev);
+    hook(self,"OPENGL32.dll","glGetError",(void*)diagnostic_get_error,(void**)&real_get_error);hook(self,"OPENGL32.dll","glIsTexture",(void*)diagnostic_is_texture,(void**)&real_is_texture);}
+    counted_Attachment=pGetFramebufferAttachmentParameteriv;pGetFramebufferAttachmentParameteriv=diagnostic_Attachment;
+    counted_Status=pCheckFramebufferStatus;pCheckFramebufferStatus=diagnostic_Status;
     counted_GetUniformfv=pGetUniformfv;pGetUniformfv=diagnostic_GetUniformfv;
     counted_GetUniformiv=pGetUniformiv;pGetUniformiv=diagnostic_GetUniformiv;
     counted_GetProgramiv=pGetProgramiv;pGetProgramiv=diagnostic_GetProgramiv;
@@ -2687,7 +2861,7 @@ static void record_draw(GLenum mode,GLsizei count,GLenum type,const void*indices
     auto split=[&](double& slot){const double t=now();slot+=t-split_mark;split_mark=t;};
     demand(count>0&&unsigned(count)<=MAX_VERTICES&&building.vertex_count+count<=MAX_VERTICES,"vertex budget exceeded");
     demand(mode==GL_TRIANGLES||mode==GL_TRIANGLE_STRIP||mode==GL_TRIANGLE_FAN||mode==GL_LINES||mode==GL_POINTS||mode==GL_QUADS,"primitive mode unsupported");
-    const bool compact_draw=deck_renderer&&mode==GL_TRIANGLES&&display_settings.wide&&current.mode==2&&capture_target;
+    const bool compact_draw=deck_renderer&&mode==GL_TRIANGLES&&wide_picture()&&current.mode==2&&capture_target;
     unsigned inputs=127;Op op;op.mode=mode;op.target=capture_target;op.state=get_state(&op.raster,false,&inputs,compact_draw);
     split(capture_split.state);
     // An effect can come as more than a thousand draws in one frame: the memory each one reads is
@@ -2731,7 +2905,7 @@ static void APIENTRY draw_hook(GLenum mode,GLsizei count,GLenum type,const void*
         if(slow_capture_test&&building.started)while(now()-began<.0005){}
         const double elapsed=now()-began;
         capture_seconds+=elapsed;capture_count++;
-        if(deck_renderer&&current.mode==2&&display_settings.wide)world_capture_time+=elapsed;
+        if(deck_renderer&&current.mode==2&&wide_picture())world_capture_time+=elapsed;
     }
     {texture_dump::FilterPass filter_pass;if(!filter_pass.skip){real_draw(mode,count,type,indices);filter_pass.finish([&]{real_draw(mode,count,type,indices);});}}
 }
@@ -2748,18 +2922,24 @@ struct Guard {
     std::unordered_map<GLuint,TextureParameters> texture_values;
     std::unordered_map<GLuint,unsigned> vertex_inputs;
     Guard(const Frame&f,bool inspect_inputs=false){
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&r);glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&d);glGetIntegerv(GL_CURRENT_PROGRAM,&program);
-        glGetIntegerv(GL_ACTIVE_TEXTURE,&active);glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&client);glGetIntegerv(GL_MATRIX_MODE,&matrix);
-        glGetFloatv(GL_MODELVIEW_MATRIX,model);glGetFloatv(GL_PROJECTION_MATRIX,projection);
+        r=bound_framebuffer(GL_READ_FRAMEBUFFER_BINDING);d=bound_framebuffer(GL_DRAW_FRAMEBUFFER_BINDING);
+        // Outside the mod's own drawing the engine's state is in place, as followed.
+        const bool followed=!inside&&fixed_cache_enabled;const auto& mc=matrix_cache;
+        if(followed){program=tracked_program();active=tracked_active_texture();client=tracked_client_texture();}
+        else{glGetIntegerv(GL_CURRENT_PROGRAM,&program);glGetIntegerv(GL_ACTIVE_TEXTURE,&active);glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&client);}
+        if(followed&&mc.mode_known)matrix=mc.mode;else glGetIntegerv(GL_MATRIX_MODE,&matrix);
+        if(followed&&mc.model)memcpy(model,mc.m,sizeof(model));else glGetFloatv(GL_MODELVIEW_MATRIX,model);
+        if(followed&&mc.projection)memcpy(projection,mc.p,sizeof(projection));else glGetFloatv(GL_PROJECTION_MATRIX,projection);
         for(const auto&op:f.ops)if(op.state.program&&!values.count(op.state.program)){
             unsigned inputs=127;
             values.emplace(op.state.program,uniforms(op.state.program,inspect_inputs?&inputs:nullptr));
             if(inspect_inputs)vertex_inputs.emplace(op.state.program,inputs);
         }
-        for(int j=0;j<4;j++){pActiveTexture(GL_TEXTURE0+j);glGetFloatv(GL_TEXTURE_MATRIX,texture[j]);}pActiveTexture(active);
+        if(followed&&mc.texture)memcpy(texture,mc.t,sizeof(texture));
+        else{for(int j=0;j<4;j++){pActiveTexture(GL_TEXTURE0+j);glGetFloatv(GL_TEXTURE_MATRIX,texture[j]);}pActiveTexture(active);}
         glPushAttrib(GL_ALL_ATTRIB_BITS);glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS);inside=true;
         // A frozen texture redirects every sampler mutation to our own copy.
-        for(const auto&op:f.ops)for(const auto&t:op.state.texture)if(t.id&&!t.copy&&!texture_values.count(t.id)&&glIsTexture(t.id)){
+        for(const auto&op:f.ops)for(const auto&t:op.state.texture)if(t.id&&!t.copy&&!texture_values.count(t.id)&&texture_exists(t.id)){
             glBindTexture(GL_TEXTURE_2D,t.id);texture_values.emplace(t.id,bound_texture_parameters(GLuint(t.id)));}
     }
     ~Guard(){
@@ -2772,7 +2952,7 @@ struct Guard {
     }
     void protect(const State&s){
         if(s.program&&!values.count(s.program))values.emplace(s.program,uniforms(s.program));
-        for(const auto&t:s.texture)if(t.id&&!t.copy&&!texture_values.count(t.id)&&glIsTexture(t.id)){
+        for(const auto&t:s.texture)if(t.id&&!t.copy&&!texture_values.count(t.id)&&texture_exists(t.id)){
             glBindTexture(GL_TEXTURE_2D,t.id);texture_values.emplace(t.id,bound_texture_parameters(GLuint(t.id)));}
     }
 };
@@ -2810,12 +2990,22 @@ static void initialize_capture_observers(){
         glew_state::blend_func_changed=[](GLenum a,GLenum b,GLenum c,GLenum d){
             if(fixed_cache_valid){fixed_cache.src_rgb=GLint(a);fixed_cache.dst_rgb=GLint(b);fixed_cache.src_alpha=GLint(c);fixed_cache.dst_alpha=GLint(d);}};
         glew_state::blend_color_changed=[]{++fixed_forgets[5];fixed_cache_valid=false;};
-        glew_state::vertex_array_changed=[]{array_shadow.valid=false;if(world_state::tracking)world_state::invalidate_client_array();};
+        glew_state::vertex_array_changed=[](GLint from,GLint to){
+            // Each array object keeps its own arrays: they are as they were when it was left.
+            if(from!=to){
+                if(from>=0)array_objects[from]=array_shadow;
+                const auto found=array_objects.find(to);
+                if(from>=0&&found!=array_objects.end())array_shadow=found->second;else array_shadow.valid=false;
+                if(array_objects.size()>64)array_objects.clear();
+            }
+            if(world_state::tracking)world_state::invalidate_client_array();
+        };
         glew_state::buffer_changed=[](GLenum target){
+            if(target==GL_PIXEL_UNPACK_BUFFER)unpack_buffer=-1;
             if(!world_state::tracking)return;
             if(target==GL_ARRAY_BUFFER)world_state::state.array_binding=-1;else if(target==GL_ELEMENT_ARRAY_BUFFER)world_state::state.element_binding=-1;};
         glew_state::uniform_changed=uniform_set;
-        glew_state::attachment_changed=[]{attachment_cache.known=false;};
+        glew_state::attachment_changed=[]{attachment_cache.known=false;if(bound_read<0||bound_draw<0)target_shapes.clear();else{target_shapes.erase(bound_read);target_shapes.erase(bound_draw);}};
         world_state::binds_followed=[]{return glew_state::installed;};
         glew_state::texture_names_changed=[](GLsizei count,const GLuint* ids){forget_texture_names(count,ids);};
         glew_state::stencil_changed=[]{stencil_cache.known=false;};
@@ -2905,7 +3095,7 @@ static void add_battle_layer(){
 // Draws the captured frame again: as the game had it, or laid out for the wide picture.
 static void replay(GLuint target,bool widescreen=false,const EncounterReplay* encounter=nullptr){
     WideView view(current,widescreen);
-    if(!display_settings.wide){view.outer_width=0;view.horizontal=1;}
+    if(!wide_picture()){view.outer_width=0;view.horizontal=1;}
     double began=now();
     // Reflect the inputs of each linked program once per replay.
     const bool gameplay=current.layout()==current.mode&&current.mode>=1&&current.mode<=3;
@@ -3094,8 +3284,8 @@ static void replay(GLuint target,bool widescreen=false,const EncounterReplay* en
         glDrawArrays(op.mode,first,vertex_count);
     };
     for(const Op& op:current.ops)draw_op(op);
-    if(widescreen&&display_settings.wide&&display_settings.field_sides&&current.layout()==1)draw_field_sides(current,target,view);
-    if(widescreen&&display_settings.wide&&display_settings.field_sides&&view.full_map)field_blur::draw_margins(current,target,view.atlas_width);
+    if(widescreen&&wide_picture()&&display_settings.field_sides&&current.layout()==1)draw_field_sides(current,target,view);
+    if(widescreen&&wide_picture()&&display_settings.field_sides&&view.full_map)field_blur::draw_margins(current,target,view.atlas_width);
     const double finished=now();
     if(stream_choice.timing&&(!stream||uploaded))VertexStreamPolicy::measured(stream_choice,finished-submit_begin);
     replay_seconds+=finished-began;replay_count++;
@@ -3251,7 +3441,10 @@ static BOOL timed_swap(HDC handle,bool outer_restores=false,double* filter_secon
     const double swap_began=now();
     BOOL result=real_swap(handle);
     real_swap_seconds+=now()-swap_began;
-    array_shadow.valid=false;forget_fixed_state();forget_bindings();
+    // What the engine set is as it left it: the mod puts back all it changes, and so does an overlay
+    // that draws inside the swap (engine_state_kept checks it).
+    bound_read=bound_draw=-1;
+    if(!engine_state_keeps){array_shadow.valid=false;forget_fixed_state();forget_bindings();}
     update_notice::after_swap(drawn_notice,result!=FALSE);
     if(result&&display_settings.fps_counter)fps_counter::presented(now());
     if(filtered){
@@ -3505,7 +3698,7 @@ static int game_mode(){
 #ifdef GEO_NATIVE_CAPTURE
     // The encounter effect shares guest mode 3 with combat even at 4:3.
     // Only that ambiguous word needs an extra lookup on the native 4:3 path.
-    if(display_settings.wide||(display_settings.engine&&value==3)){
+    if(wide_picture()||(display_settings.engine&&value==3)){
         uint32_t obj=0,loop=0;
         if(native_pose::fetch(engine_layout->main_object,&obj,4)&&obj&&obj<0x10000000&&
            native_pose::fetch(obj+0xb40,&loop,4)&&loop==engine_layout->encounter_loop)return encounter_transition;
@@ -3573,6 +3766,30 @@ static void pair_up(const std::vector<Op>& ops){
     static std::unordered_map<uint64_t,std::vector<uint32_t>> groups;
     static std::vector<int> near_kept,near_now;static std::vector<float> reach;static std::vector<uint32_t> before;
     size_t budget=600000;
+    auto apart_by=[](const Unit& a,const Unit& b){
+        return std::max(std::abs(a.cx-b.cx),std::abs(a.cy-b.cy))+300.f*std::abs(a.w-b.w)/std::max(a.w,b.w);
+    };
+    // Two puffs of the same smoke, one a drawing behind the other: the drawing the first had is the
+    // second's now. If a piece of the same sheet stood right where this one is, and none of this tick
+    // carries on with that piece's drawing any nearer, this is that piece on its next drawing.
+    auto moved_on=[&](const Unit& u,float distance,size_t& left){
+        const auto near_by=kept_by_kind.find(u.kind);
+        if(near_by==kept_by_kind.end()||near_by->second.size()>left)return false;
+        left-=near_by->second.size();
+        for(uint32_t a:near_by->second){
+            const Unit& k=kept[a];
+            if(k.sig==u.sig||k.corners!=u.corners||k.size>1.6f*u.size+4||u.size>1.6f*k.size+4)continue;
+            const float d=apart_by(k,u);if(d>.35f*distance||d>40)continue;
+            const auto heirs=groups.find(k.sig);bool heir=false;
+            if(heirs!=groups.end()){
+                if(heirs->second.size()>left)return false;
+                left-=heirs->second.size();
+                for(uint32_t n:heirs->second)if(apart_by(k,now[n])<=d){heir=true;break;}
+            }
+            if(!heir)return true;
+        }
+        return false;
+    };
     for(int pass=0;pass<2;++pass){
         const auto& table=pass?kept_by_kind:kept_by_sig;
         for(auto& g:groups)g.second.clear();
@@ -3609,6 +3826,7 @@ static void pair_up(const std::vector<Op>& ops){
                     if(k.v[q].p[3]>1.5f*u.v[q].p[3]||u.v[q].p[3]>1.5f*k.v[q].p[3])good=false;
                 }
                 if(!good)continue;
+                if(!pass&&!same&&reach[a]>6&&moved_on(u,reach[a],budget))continue;
                 k.taken=true;done[after[j]]=1;
                 if(same)continue;
                 pairs[u.hash]=before[a];++(pass?stat_loose:stat_paired);
@@ -4053,6 +4271,8 @@ static BOOL WINAPI swap_hook(HDC handle){
     if(inside||!wglGetCurrentContext()||(!loaded&&!initialize_gl())||
        GetCurrentThreadId()!=thread||wglGetCurrentContext()!=context)return real_swap(handle);
     if(!++memory_frame)memory_frame=1;
+    ++state_frame;
+    {RECT box{};if(GetClientRect(WindowFromDC(handle),&box)&&box.right>0&&box.bottom>0)window_wide=box.right*3>box.bottom*4+6;}
     clear_foreign_errors("the frame end");
     texture_dump::frame_end();
     // What the sharp textures left pending would make the replay below give up on this frame.
@@ -4068,7 +4288,7 @@ static BOOL WINAPI swap_hook(HDC handle){
     const bool direct_world=deck_renderer&&deck_world.active;
     const bool direct_complete=direct_world&&deck_world.scene&&deck_world.output;
     retro_panel::poll(WindowFromDC(handle),retro_ini_path.c_str(),display_settings.retro);
-    array_shadow.valid=false;forget_fixed_state();
+    if(!engine_state_keeps){array_shadow.valid=false;forget_fixed_state();}
     initialize_capture_observers();
 #ifdef GEO_NATIVE_CAPTURE
     // The game's own speed-up (three times as fast) is its limiter's doing: while it is on, fields and the
@@ -4209,22 +4429,22 @@ static BOOL WINAPI swap_hook(HDC handle){
         bool candidate=enabled&&!native_deck_frame()&&building.valid&&building.started&&!building.ops.empty();
         if(engine&&(mode<1||(mode>3&&mode!=6)))candidate=false;
         building.mode=mode;building.infirmary_room=-1;building.infirmary_top=-1;building.reactive_sides=false;
-        if(!building.started&&display_settings.wide){
+        if(!building.started&&wide_picture()){
             RECT r{};if(GetClientRect(WindowFromDC(handle),&r)){building.w=r.right;building.h=r.bottom;}
         }
         publish();published=true;
         current.field_movie=WideView::movie_canvas(current);
-        if(display_settings.wide&&!(direct_complete&&mode==2))resolve_menu_layout(current,previous);
+        if(wide_picture()&&!(direct_complete&&mode==2))resolve_menu_layout(current,previous);
         else {current.layout_override=-1;current.menu_edge=0;
               current.opening=current.field_movie?Frame::Opening::none:opening_screen(current);}
-        WideView transition(current,display_settings.wide);
+        WideView transition(current,wide_picture());
         // Title and memory-card pages are complete 2D compositions, even
         // when the game reports the same mode as a moving field scene.
         if(current.opening!=Frame::Opening::none||current.field_movie)candidate=false;
         current.travel=Frame::Travel::none;
-        if(display_settings.wide&&resolve_travel_layout(current,previous,transition))
+        if(wide_picture()&&resolve_travel_layout(current,previous,transition))
             transition=WideView(current,true);
-        if(enabled&&display_settings.wide&&card_transition::entering(current,previous)){
+        if(enabled&&wide_picture()&&card_transition::entering(current,previous)){
             const auto* copy=final_surface_copy(current);
             const auto compact=card_transition::source_rect(current,previous,copy);
             if(compact.w){
@@ -4239,7 +4459,7 @@ static BOOL WINAPI swap_hook(HDC handle){
         }
         if(direct_complete&&mode==2){current.travel=Frame::Travel::scene;native_endpoint=true;}
         current.raster_rows=240;
-        if(display_settings.wide&&!transition.full_map){
+        if(wide_picture()&&!transition.full_map){
             if(current.travel!=Frame::Travel::none)current.raster_rows=224;
             else if(transition.battle&&transition.outer_width)current.raster_rows=216;
         }
@@ -4268,7 +4488,7 @@ static BOOL WINAPI swap_hook(HDC handle){
                 }
             }
         }
-        if(enabled&&display_settings.wide&&mode==encounter_transition){
+        if(enabled&&wide_picture()&&mode==encounter_transition){
             int lines=480;
 #ifdef GEO_NATIVE_CAPTURE
             int region=0;
@@ -4281,8 +4501,8 @@ static BOOL WINAPI swap_hook(HDC handle){
             encounter_feedback=0;
             release(encounter_background);
         }
-        const bool atlas_open=candidate&&mode==2&&(display_settings.wide?transition.full_map:WideView(current,true).full_map);
-        measure_world=deck_renderer&&candidate&&display_settings.wide&&mode==2&&
+        const bool atlas_open=candidate&&mode==2&&(wide_picture()?transition.full_map:WideView(current,true).full_map);
+        measure_world=deck_renderer&&candidate&&wide_picture()&&mode==2&&
             previous.mode==2&&current.layout()==2&&transition.outer_width&&!atlas_open&&!current.menu_edge&&
             current.travel==Frame::Travel::scene&&dt>0&&dt<.25;
         // The atlas is a 2D interface inside world mode. Never match an atlas
@@ -4290,7 +4510,7 @@ static BOOL WINAPI swap_hook(HDC handle){
         if(pair&&mode==2&&!atlas_open&&WideView(previous,true).full_map)pair=false;
         // A prerendered field has a fixed camera. At the original frame rate
         // the game already composed the actors, masks and animated tiles.
-        if(deck_renderer&&candidate&&display_settings.wide&&
+        if(deck_renderer&&candidate&&wide_picture()&&
            current.layout()==1&&pair&&!current.menu_edge&&transition.outer_width&&field_blur::preferred){
             field_blur::prepare(current);
             if(current.reactive_sides){
@@ -4302,7 +4522,7 @@ static BOOL WINAPI swap_hook(HDC handle){
             // One endpoint per game swap. Keep the native wait and swap interval.
             if(measure_world&&pair){
                 native_endpoint=present_native_world();
-            }else if((display_settings.wide||(display_settings.atlas&&atlas_open)||(mode==3&&battle_phase_seen))&&checked_battle(mode)){
+            }else if((wide_picture()||(display_settings.atlas&&atlas_open)||(mode==3&&battle_phase_seen))&&checked_battle(mode)){
                 // A battle the engine draws four times per tick is shown from its own draws in 4:3
                 // as well: three of the four pictures the game composes lack its menus and numbers.
                 add_battle_layer();
@@ -4316,7 +4536,7 @@ static BOOL WINAPI swap_hook(HDC handle){
             }
         }
         if(deck_renderer){
-            if(!enabled||!display_settings.wide||mode!=2||current.menu_edge||atlas_open||
+            if(!enabled||!wide_picture()||mode!=2||current.menu_edge||atlas_open||
                (direct_world&&(!direct_complete||deck_world.failed)))deck_world.view.reset();
             else if(!direct_world){
                 deck_world.view.reset();
@@ -4331,7 +4551,7 @@ static BOOL WINAPI swap_hook(HDC handle){
         deck_world.view.reset();
         char line[220];snprintf(line,sizeof(line),"replay fallback: %s\n",e.what());log(line);
     }
-    if(published&&enabled&&display_settings.wide&&!native_endpoint&&
+    if(published&&enabled&&wide_picture()&&!native_endpoint&&
        (current.layout()==6||current.menu_edge||current.layout()==1||current.travel!=Frame::Travel::none)){
         try{
             native_scaled=present_native_layout(current,WideView(current,true));
@@ -4341,10 +4561,10 @@ static BOOL WINAPI swap_hook(HDC handle){
     BOOL result=TRUE;
     const double layout_seconds=deck_renderer?now()-t:0;
     double filter_seconds=0;
-    const bool time_filter=deck_renderer&&display_settings.wide;
+    const bool time_filter=deck_renderer&&wide_picture();
     result=timed_swap(handle,native_scaled,time_filter?&filter_seconds:nullptr);
     if(native_scaled)blit(encounter_native.fbo,0,width,height,width,height,GL_COLOR_BUFFER_BIT);
-    deck_native_layout_wait=deck_renderer&&display_settings.wide&&(native_endpoint||native_scaled)&&(current.mode>=1&&current.mode<=3||current.mode==6);
+    deck_native_layout_wait=deck_renderer&&wide_picture()&&(native_endpoint||native_scaled)&&(current.mode>=1&&current.mode<=3||current.mode==6);
     if(deck_native_layout_wait)
         // Only measured compositor work earns credit against an overdue native
         // delay. Waiting for vertical sync inside SwapBuffers earns none.
@@ -4535,9 +4755,11 @@ FIXED_OBSERVER(glFrontFace,(GLenum a),(a),f.front_face=GLint(a);)
 FIXED_OBSERVER(glShadeModel,(GLenum a),(a),f.shade=GLint(a);)
 FIXED_OBSERVER(glDepthFunc,(GLenum a),(a),f.depth_func=GLint(a);)
 FIXED_OBSERVER(glAlphaFunc,(GLenum a,GLclampf b),(a,b),f.alpha_func=GLint(a);f.alpha_ref=clamp_unit(b);)
-FIXED_OBSERVER(glClearColor,(GLclampf a,GLclampf b,GLclampf c,GLclampf d),(a,b,c,d),++fixed_forgets[1];fixed_cache_valid=false;(void)f;)
+FIXED_OBSERVER(glClearColor,(GLclampf a,GLclampf b,GLclampf c,GLclampf d),(a,b,c,d),
+    if(std::min({a,b,c,d})>=0&&std::max({a,b,c,d})<=1){f.clear_color[0]=a;f.clear_color[1]=b;f.clear_color[2]=c;f.clear_color[3]=d;}
+    else{++fixed_forgets[1];fixed_cache_valid=false;})
 FIXED_OBSERVER(glClearDepth,(GLclampd a),(a),++fixed_forgets[2];fixed_cache_valid=false;(void)f;)
-FIXED_OBSERVER(glPolygonMode,(GLenum a,GLenum b),(a,b),if(a==GL_FRONT_AND_BACK)f.polygon[0]=f.polygon[1]=GLint(b);else fixed_cache_valid=false;)
+FIXED_OBSERVER(glPolygonMode,(GLenum a,GLenum b),(a,b),if(a!=GL_BACK)f.polygon[0]=GLint(b);if(a!=GL_FRONT)f.polygon[1]=GLint(b);)
 FIXED_OBSERVER(glColorMask,(GLboolean a,GLboolean b,GLboolean c,GLboolean d),(a,b,c,d),f.mask[0]=a!=0;f.mask[1]=b!=0;f.mask[2]=c!=0;f.mask[3]=d!=0;)
 FIXED_OBSERVER(glDepthMask,(GLboolean a),(a),f.depth_mask=a!=0;)
 FIXED_OBSERVER(glDepthRange,(GLclampd a,GLclampd b),(a,b),++fixed_forgets[3];fixed_cache_valid=false;(void)f;)
@@ -4694,6 +4916,9 @@ static bool own_texture_state_observed(){
         hook(self,"OPENGL32.dll","glTexParameterfv",(void*)own_tex_parameterfv_hook,(void**)&own_tex_parameterfv)&&
         hook(self,"OPENGL32.dll","glPushAttrib",(void*)own_push_attrib_hook,(void**)&own_push_attrib)&&
         hook(self,"OPENGL32.dll","glPopAttrib",(void*)own_pop_attrib_hook,(void**)&own_pop_attrib);
+    unpack_followed=hook(self,"OPENGL32.dll","glPixelStorei",(void*)own_pixel_store_hook,(void**)&own_pixel_store)&&
+        hook(self,"OPENGL32.dll","glPopClientAttrib",(void*)own_pop_client_attrib_hook,(void**)&own_pop_client_attrib)&&
+        hook(engine,"OPENGL32.dll","glPixelStorei",(void*)pixel_store_hook,(void**)&real_pixel_store);
     // Not every build imports the integer vector form.
     hook(self,"OPENGL32.dll","glTexParameteriv",(void*)own_tex_parameteriv_hook,(void**)&own_tex_parameteriv);
     return ok;
@@ -4785,7 +5010,7 @@ static DWORD WINAPI initialize(void* module){
     slow_query_test=GetFileAttributesA("FF8_geometry_slow_queries.enabled")!=INVALID_FILE_ATTRIBUTES;
     if(query_count||slow_query_test){
         HMODULE self=nullptr;
-        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)&diagnostic_query,&self);
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)&diagnostic_get_integerv,&self);
         const bool counted=self&&hook(self,"OPENGL32.dll","glGetIntegerv",(void*)diagnostic_get_integerv,(void**)&real_get_integerv)&&
             hook(self,"OPENGL32.dll","glGetFloatv",(void*)diagnostic_get_floatv,(void**)&real_get_floatv)&&
             hook(self,"OPENGL32.dll","glGetBooleanv",(void*)diagnostic_get_booleanv,(void**)&real_get_booleanv)&&

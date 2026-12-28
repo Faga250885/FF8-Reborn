@@ -16,6 +16,7 @@ import zipfile
 ENGINE = "b0097e4edd96fa2c32745b04328939eb8d182c2e89121d51405bc486b13f9108"
 AUDIO = "20179b6187e278f07b7373465d49d167a7e298f4bca40c1b28d70d8d984191d9"
 RELEASES = {
+    "70ecfa91fd3cfce4f1b3d4e30314b0b37c07bf1e87a34b130418204bb106be94",  # v1.7.5-deck.1
     "a58ba22764b9383516d548f9c6490f367d71c9223019ecca8f61daeab621a479",  # v1.7.4-deck.1
     "25ba4b5b209d06a290795fa360272994d32955b2ec5cbabdb6f30d9a7baa5803",  # v1.7.3-deck.1
     "d81432e21bb2e451aa5801f765b4ecfb0bac694901bd90e6f7815b0ed955c7ed",  # v1.7.2-deck.4
@@ -106,6 +107,16 @@ def game_folder(library):
         return None
     game = apps / "common" / name
     return game.resolve() if (game / "FFVIII_EFIGS.dll").is_file() else None
+
+
+def chosen_game(folder):
+    """The game for a folder picked by hand: the library, anything inside it, or the drive it is on."""
+    folder = Path(folder)
+    for library in (folder, *folder.parents, folder / "SteamLibrary", folder / "Steam"):
+        game = game_folder(library)
+        if game:
+            return game
+    return None
 
 
 def game_running():
@@ -271,9 +282,9 @@ def graphical_install(games):
         folder = dialog("--file-selection", "--directory", "--title=Choose the Steam library containing steamapps")
         if not folder:
             return
-        game = game_folder(Path(folder))
+        game = chosen_game(folder)
         if not game:
-            raise ValueError("FFVIII Remastered was not found in this library. Choose the folder containing steamapps.")
+            raise ValueError("FFVIII Remastered was not found in this folder. Choose the folder containing steamapps.")
     elif len(games) == 1:
         game = games[0]
     else:
