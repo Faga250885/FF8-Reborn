@@ -40,6 +40,7 @@ static void (__cdecl *clock_original)(void*);
 static void (__cdecl *fade_original)(void*);
 static void (__cdecl *pose_original)(void*);
 static constexpr Edition other_count={0x1d9d019,0x22a10f9},models={0x1dcb340,0x22cf420};
+#include "field_dialogue.h"
 static unsigned blended=0,blend_skips=0;
 static bool active(){return field&&stage>=2;}
 // A translated guest function returns by popping its return slot.
@@ -151,11 +152,15 @@ static void jp_script_pass(void* cpu){
     }
 }
 static void __cdecl entities(void* cpu){
+    if(efigs()&&(!active()||retro_panel::is_open()))field_dialogue::clear();
     if(active()){
         odd=!odd;
         if(odd){
             ++skipped;
-            if(stage>=3)step_the_rest();
+            if(stage>=3){
+                if(efigs())field_dialogue::skipped_tick();
+                step_the_rest();
+            }
             guest_return(cpu);return;
         }
         ++ran;
@@ -163,7 +168,7 @@ static void __cdecl entities(void* cpu){
             restore_steps();
             if(!efigs())keep_scale_halved(true);
             script_positions(script_before);
-            if(efigs())entities_original(cpu);
+            if(efigs())field_dialogue::run(cpu);
             else jp_script_pass(cpu);
             script_positions(script_after);
             halve_steps();if(!efigs())keep_scale_halved(false);return;
@@ -574,6 +579,7 @@ static bool install(){
     for(const auto& site:sites)if(!matches(site))return false;
     if(efigs()){
         for(const auto& site:field_movement::sites)if(!matches(site))return false;
+        for(const auto& site:field_dialogue::sites)if(!matches(site))return false;
     }else if(!matches(jp_player))return false;
     const auto redirect=[&](const auto& site){
         BYTE* at=base_address+site.call;DWORD protect,ignored;
@@ -587,6 +593,7 @@ static bool install(){
     for(const auto& site:sites)if(!redirect(site))return false;
     if(efigs()){
         for(const auto& site:field_movement::sites)if(!redirect(site))return false;
+        for(const auto& site:field_dialogue::sites)if(!redirect(site))return false;
     }else if(!redirect(jp_player))return false;
     native_pose::stage_observer=battle::stage_seen;
     // Every call of the engine's mesh routine except the stage's own, which
@@ -618,7 +625,10 @@ static bool fixed=false,stats=false;
 static bool lent=false;
 static void apply(){
     const bool full=rate==60&&!lent;
-    if(full!=(stage>=3))std::fill_n(script_after,32,ScriptPose{});
+    if(full!=(stage>=3)){
+        field_dialogue::clear();
+        std::fill_n(script_after,32,ScriptPose{});
+    }
     stage=full?3:0;world_stage=full?2:0;battle_stage=rate?2:0;
 }
 static void select(int fps){
@@ -671,6 +681,7 @@ static void tick(int mode,double time){
     uint32_t frames=0;native_pose::fetch(field_frames,&frames,4);
     // The field loop is the only writer of this counter.
     field=stage>=1&&mode==1&&frames!=swap_frames;swap_frames=frames;
+    if(!field)field_dialogue::clear();
     if(interval!=written){
         base=interval;
         if(stats&&logged<6){++logged;char line[128];snprintf(line,sizeof(line),"engine interval %.0f mode %d\n",interval,mode);log(line);}
