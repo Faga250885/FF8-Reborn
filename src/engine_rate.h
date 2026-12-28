@@ -14,7 +14,7 @@
 //          blended between its two neighbours.
 // World map (stage 2) and battles (stage 2, engine_battle.h) are described where they start.
 namespace engine_rate {
-static bool test=false,field=false;
+static bool test=false,field=false,fixed=false;
 static int stage=0,world_stage=0,battle_stage=0,world_test=0;
 // The menu's choice: 0 (the game's own cadence), 30 or 60.
 static int rate=0;
@@ -380,6 +380,7 @@ static void __cdecl limiter(void* cpu){
     if(!active()||stage<3){limiter_original(cpu);deadline=0;return;}
     pace(cpu);
 }
+#include "train_motion.h"
 // World-map systems that keep their original 30 Hz cadence: they run on the
 // original tick only. None of them draws.
 namespace sites {
@@ -393,7 +394,18 @@ static const Gate world_gates[]={
 static void (__cdecl *original[std::size(world_gates)])(void*);static uint32_t last_result[std::size(world_gates)];
 template<int N> static void __cdecl hook(void* cpu){
     // On the added ticks the call is skipped and reports what its last real run reported.
-    if(sub&&loop==world_loop&&world_stage>=2&&!(world_test&1)){*(uint32_t*)cpu=last_result[N];guest_return(cpu);return;}
+    if(sub&&loop==world_loop&&world_stage_now()>=2&&!(world_test&1)){
+        if constexpr(N==0)if(train::enabled)train::between(cpu);
+        *(uint32_t*)cpu=last_result[N];guest_return(cpu);return;
+    }
+    if constexpr(N==0){
+        if(train::enabled){
+            const bool captured=train::same_train()&&train::start.read(train::cars);
+            original[N](cpu);last_result[N]=*(uint32_t*)cpu;
+            train::after_route(cpu,captured);
+            return;
+        }
+    }
     original[N](cpu);last_result[N]=*(uint32_t*)cpu;
 }
 static void (__cdecl *const hooks[])(void*)={hook<0>,hook<1>,hook<2>,hook<3>};
@@ -452,7 +464,12 @@ static Scaled world_values[]={
 };
 static ModelClock world_clocks[32];
 static unsigned world_ticks=0;
-static int world_stage_now(){return world_stage;}
+// Party vehicle selected by WORLDMAPJUMP, not a nearby object's model or
+// the atlas selector. The engine tests 16..22 at EFIGS 8E6297 / JP 92026E.
+// The ride leaving Timber (bvtr_1) selects vehicle 20, rail 4.
+static constexpr Edition world_vehicle={0x20409e0,0x2544ac0};
+static bool train_ride=false;
+static int world_stage_now(){return train_ride&&!train::enabled?0:world_stage;}
 static void (__cdecl *world_update_original)(void*);
 // The camera of the world map leans down while the walker is on some kinds of ground and comes back
 // up afterwards: 6 units a tick down, 4 a tick up, the way up held back for 60 ticks. Those are counts
@@ -492,11 +509,15 @@ static void tilt_rate(bool halved){
     log(halved?"world camera: tilt at the game's own speed while the engine runs at 60\n":"world camera: tilt steps as the game has them\n");
 }
 static void __cdecl world_update(void* cpu){
-    tilt_rate(world_stage>=2);
-    if(world_stage<2){world_update_original(cpu);return;}
+    const int effective=world_stage_now();
+    tilt_rate(effective>=2);
+    if(effective<2){world_update_original(cpu);return;}
     remember(world_values);remember_models(world_models,world_clocks);
+    if(train::enabled)train::begin();
     world_update_original(cpu);
-    if(!(world_test&4))scale(world_values,2,world_test>>5);
+    if(train::enabled)train::finish();
+    // The first three entries are the absolute anchor of the followed car.
+    if(!(world_test&4))scale(world_values,2,(world_test>>5)|(train::enabled?7:0));
     if(!(world_test&8))scale_models(world_models,world_clocks,2);
 }
 // The world map times its small animations with the engine's frame counter
@@ -505,7 +526,7 @@ static void (__cdecl *world_frames_original)(void*);
 static uint32_t world_frames_held=0;
 static void __cdecl world_frames(void* cpu){
     world_frames_original(cpu);
-    if(world_stage<2||loop!=world_loop||(world_test&2)){world_frames_held=0;return;}
+    if(world_stage_now()<2||loop!=world_loop||(world_test&2)){world_frames_held=0;return;}
     if(sub)++world_frames_held;
     *(uint32_t*)cpu-=world_frames_held;
 }
@@ -514,8 +535,9 @@ static void (__cdecl *battle_limiter_original)(void*);
 static void (__cdecl *world_clock_original)(void*);
 static void (__cdecl *battle_clock_original[3])(void*);
 static void __cdecl world_limiter(void* cpu){
-    enter(world_loop,world_stage?2:1);++world_ticks;
-    if(!world_stage){world_limiter_original(cpu);deadline=0;return;}
+    const int effective=world_stage_now();
+    enter(world_loop,effective?2:1);++world_ticks;
+    if(!effective){world_limiter_original(cpu);deadline=0;return;}
     pace(cpu);
 }
 #include "engine_battle.h"
@@ -541,7 +563,31 @@ static void __cdecl battle_limiter(void* cpu){
     }
     pace(cpu);
 }
-static void __cdecl world_clock(void* cpu){if(world_stage){guest_return(cpu);return;}world_clock_original(cpu);}
+// The second clock call precedes the world update. Choose one cadence for
+// the clock, roaming objects, pose, camera and limiter together.
+static void __cdecl world_clock(void* cpu){
+    int32_t vehicle_id=0;
+    // The 3x booster can hand the limiter back during presentation. Keep
+    // the ride latched through that handoff until the vehicle changes.
+    const bool ride=!fixed&&rate==60&&native_pose::fetch(world_vehicle,&vehicle_id,sizeof(vehicle_id))&&
+        vehicle_id>=16&&vehicle_id<=22;
+    train::Cars cars;
+    const bool smooth=ride&&world_stage==2&&sites::original[0]&&train::project&&
+        train::valid_cpu(cpu)&&train::read_cars(cars);
+    if(ride!=train_ride||smooth!=train::enabled||(smooth&&!(cars==train::cars))){
+        train_ride=ride;
+        train::enabled=smooth;train::cars=cars;train::ready=false;
+        if(loop==world_loop)phase=sub=0;
+        world_frames_held=0;
+        for(auto& v:world_values){v.remainder=0;v.have=false;}
+        for(auto& c:world_clocks)c={};
+        deadline=last_tick=paced_at=0;
+        log(!ride?"world train: returned to selected world timing\n":
+            smooth?"world train: 60 FPS with native rail timing\n":"world train: using native ride timing\n");
+    }
+    if(world_stage_now()){guest_return(cpu);return;}
+    world_clock_original(cpu);
+}
 template<int N> static void __cdecl battle_clock(void* cpu){if(battle_stage==1){guest_return(cpu);return;}battle_clock_original[N](cpu);}
 static bool install(){
     const Site jp_player{0x295d40,0x29c400,player,&player_original};
@@ -591,6 +637,11 @@ static bool install(){
         return true;
     };
     for(const auto& site:sites)if(!redirect(site))return false;
+    // An unknown train projector or camera call keeps native ride timing
+    // without disabling the rest of the frame-rate option.
+    const auto projection=train::projection_site();
+    if(matches(projection)&&matches(train::fraction_site)&&redirect(train::fraction_site))
+        train::project=reinterpret_cast<decltype(train::project)>(base_address+projection.target);
     if(efigs()){
         for(const auto& site:field_movement::sites)if(!redirect(site))return false;
         for(const auto& site:field_dialogue::sites)if(!redirect(site))return false;
@@ -621,7 +672,7 @@ static bool install(){
 // map and in battle; 30 leaves the field and the world map to the game, which runs them at 30
 // already, and shows each tick of a battle in two frames; Original leaves every loop to the game. A marker file
 // FF8_geometry_engine60.enabled ("stage world battle [test]") fixes the stages for testing.
-static bool fixed=false,stats=false;
+static bool stats=false;
 static bool lent=false;
 static void apply(){
     const bool full=rate==60&&!lent;
