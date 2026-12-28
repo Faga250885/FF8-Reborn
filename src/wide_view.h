@@ -314,7 +314,7 @@ struct WideView {
         return centered_menu_composite(op,drawable_width,drawable_height);
     }
     float horizontal=1;
-    bool battle=false;
+    bool battle=false,world=false;
     GLuint map_target=0;
     int map_right=0;
     const Op* full_map=nullptr;
@@ -332,7 +332,7 @@ struct WideView {
     GLuint battle_backdrop_target=0;
     GLuint battle_capture_plane_target=0;
     std::vector<std::pair<const Op*,const Op*>> battle_screen_meshes;
-    explicit WideView(const Frame& frame,bool requested):drawable_width(frame.w),drawable_height(frame.h),battle(frame.layout()==3){
+    explicit WideView(const Frame& frame,bool requested):drawable_width(frame.w),drawable_height(frame.h),battle(frame.layout()==3),world(frame.layout()==2){
         const int mode=frame.layout();
         if(!requested||frame.field_movie||(!gameplay_layout(mode)&&mode!=6)||frame.w<1||frame.h<1)return;
         if(mode==6){
@@ -1060,9 +1060,13 @@ struct WideView {
         projection[12]-=tiled_plane_shift(op)*projection[0];
         glMatrixMode(GL_PROJECTION);glLoadMatrixf(projection);
         if(s.scissor_on&&(s.scissor[0]!=0||s.scissor[2]!=scene_width)){
-            // Some native clips use an inclusive last pixel. Compressing a
-            // nearly full-width clip would cut every wide flash back to 4:3.
-            if(battle&&std::abs(s.scissor[0])<=1&&std::abs(s.scissor[0]+s.scissor[2]-scene_width)<=2){
+            // Both gameplay_canvas and the direct world renderer accept up to
+            // two pixels of rounding on the 448-line canvas. Squeezing such
+            // a clip back to 4:3 loses the outer terrain on just those draws.
+            // Keep inset-map shifts and intentional HUD crops independent.
+            const bool world_canvas=world&&!full_map&&shift==0&&std::abs(s.scissor[0])<=2&&
+                std::abs(s.scissor[2]-scene_width)<=2&&std::abs(s.scissor[3]-scene_height*448/480)<=2;
+            if((world_canvas||(battle&&std::abs(s.scissor[0])<=1))&&std::abs(s.scissor[0]+s.scissor[2]-scene_width)<=2){
                 glScissor(0,s.scissor[1],scene_width,s.scissor[3]);return;
             }
             const float center=scene_width*.5f;
