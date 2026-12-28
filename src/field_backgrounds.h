@@ -471,13 +471,12 @@ static GLuint page(GLint bound){
     glBindTexture(GL_TEXTURE_2D,s.texture);return s.texture;
 }
 // At the frame's end: the sharp pages the frame asked for are made or brought up to date.
-static void frame(){
+static void frame(int displayed_field){
     if(state<0)open();
     if(state<=0){canvas_frame(false);return;}
     ++frame_number;built_this_frame=0;
-    active=current_scene_is_field();
-    const int id=current_field_id();
-    if(active&&id!=field_now)enter(id);
+    active=displayed_field>=0;
+    if(active&&displayed_field!=field_now)enter(displayed_field);
     canvas_frame(on()&&field&&active);
     if(!on()||!field){wanted.clear();return;}
     // sharp pages nothing has drawn for a while: the game deleted their page

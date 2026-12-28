@@ -158,7 +158,7 @@ static LONG CALLBACK note(EXCEPTION_POINTERS* e){
 static const void* const installed=AddVectoredExceptionHandler(1,note);
 }
 
-#ifdef GEO_STEAM_DECK
+#if defined(GEO_STEAM_DECK) && defined(GEO_NATIVE_CAPTURE)
 // On the Deck there is no browser to show a form in Game Mode: the report goes straight from the
 // game. It carries the build, this session's log and, when there is one, the previous session's.
 namespace direct {

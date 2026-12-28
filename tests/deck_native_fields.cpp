@@ -32,9 +32,28 @@ int main(){
         assert(native_pose::terrain_visibility(4,-10,y,250,80)==7);
         assert(native_pose::terrain_visibility(0x105,100,y,250,80)==0x105);
         assert(native_pose::terrain_visibility(1,100,y,250,80)==1);
-        assert(native_pose::terrain_visibility(4,-251,y,250,80)==4);
+        for(int x:{-251,2810})assert(native_pose::terrain_visibility(4,x,y,250,80)==6);
+        for(int x:{-250,2809}){
+            assert(native_pose::terrain_visibility(4,x,y,250,80)==7);
+            for(int flags:{0,0x100,0x104})assert(native_pose::terrain_visibility(flags,x,y,250,80)==flags);
+        }
     }
     for(int y:{-81,1872})assert(native_pose::terrain_visibility(5,100,y,250,80)==5);
+    // A visible triangle crossing the left or right guard at 1920x1080.
+    // Only the outer corner carries Y. Moving by a quarter-pixel must not
+    // make the native triangle test reject it for one frame.
+    for(bool right:{false,true}){
+        auto vertex=[right](int x,int y){
+            if(right)x=2559-x;
+            const int flags=4|(x>=0&&x<2560?1:0)|(y>=0&&y<1792?2:0);
+            return native_pose::terrain_visibility(flags,x,y,720,399);
+        };
+        const int other=vertex(500,-450)|vertex(1000,2250);
+        assert(other==5);
+        for(int x:{-719,-720,-721})assert(((vertex(x,1850)|other)&3)==3);
+        assert(((vertex(-721,2191)|vertex(500,2300)|vertex(1000,2250))&3)!=3);
+        assert(((vertex(-721,1850)|vertex(-730,-450)|vertex(-780,2250))&3)!=3);
+    }
     const short battle=3;
     const unsigned encounter=0x559890;
     memcpy(mode_location,&battle,sizeof(battle));

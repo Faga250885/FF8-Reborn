@@ -153,12 +153,13 @@ static int16_t* terrain_points(uint32_t address,size_t size,ReadableRegion& writ
     }
     return reinterpret_cast<int16_t*>(ptr);
 }
-// The world projector packs independent X, Y and depth visibility bits.
-// Its vertical interval is [0,1792) in quarter-pixels on both engine builds.
+// The engine ORs the three corners' X and Y bits before testing a triangle.
+// A corner beyond the horizontal guard can still supply its only Y bit.
+// These intervals are in quarter-pixels on both engine builds.
 static int16_t terrain_visibility(int16_t flags,int x,int y,int margin,int vertical_guard){
-    if(x< -margin||x>=2560+margin)return flags;
-    if(x<0||x>=2560)flags|=1;
-    if((flags&0x104)==4&&((y<0&&y>=-vertical_guard)||(y>=1792&&y<1792+vertical_guard)))flags|=2;
+    if((flags&0x104)!=4)return flags;
+    if((x<0&&x>=-margin)||(x>=2560&&x<2560+margin))flags|=1;
+    if((y<0&&y>=-vertical_guard)||(y>=1792&&y<1792+vertical_guard))flags|=2;
     return flags;
 }
 static void __cdecl world_projected(void*cpu){

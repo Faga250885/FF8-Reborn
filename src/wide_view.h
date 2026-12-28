@@ -23,6 +23,22 @@ static bool centered_menu_composite(const Op& op,int width,int height){
            std::abs(3*vp[2]-4*vp[3])<=4&&std::abs(2*vp[0]+vp[2]-width)<=2&&
            std::abs(2*vp[1]+vp[3]-height)<=2;
 }
+// A flat dialogue or command layer can be the only draw on the gameplay
+// canvas. Check the actual target, projection and active lines, even when
+// no character or scenery triangles survive the effect.
+static const Op* gameplay_canvas(const Frame& frame,int mode){
+    const int active_lines=mode==3?432:448;
+    for(const auto& op:frame.ops){
+        const auto& s=op.state;
+        if(!op.target||op.clear||!s.scissor_on||s.viewport[2]<=0||s.viewport[3]<=0||
+           std::abs(s.viewport[2]*3-s.viewport[3]*4)>4||
+           std::abs(s.scissor[3]-s.viewport[3]*active_lines/480)>2||s.scissor[2]<s.viewport[2]-2||
+           std::abs(s.projection[0]-2.f/640)>=.00001f)continue;
+        auto target=frame.targets.find(op.target);
+        if(target!=frame.targets.end()&&target->second.w==s.viewport[2]&&target->second.h==s.viewport[3])return &op;
+    }
+    return nullptr;
+}
 static Frame::Opening opening_screen(const Frame& f){
     using Opening=Frame::Opening;
     if(!f.valid||f.ops.empty()||(f.mode!=0&&f.mode!=1))return Opening::none;
@@ -58,6 +74,23 @@ static Frame::Opening opening_screen(const Frame& f){
     if(title_a&&title_b)return Opening::black_title;
     if(header&&info)return Opening::save_menu;
     return Opening::none;
+}
+// Japanese window artwork combines two EFIGS sheets side by side at double
+// the dimensions. Identify the same cursor in both the fit and layout passes.
+static bool double_sheet(){return engine_layout==&engine_layouts[1];}
+static std::array<float,2> sheet_uv(const Vertex* q,int corner=0){
+    const float u=q[corner].uv[0][0],v=q[corner].uv[0][1];
+    if(!double_sheet())return {u,v};
+    float left=u;for(int i=0;i<6;++i)left=std::min(left,q[i].uv[0][0]);
+    return {(left>=.5f?u-.5f:u)*2,v*2};
+}
+static bool menu_hand(const Vertex* q,float width,float height){
+    if(std::abs(width-40)>=.5f||std::abs(height-32)>=.5f)return false;
+    float u=1e9f,v=1e9f;for(int i=0;i<6;++i){const auto at=sheet_uv(q,i);u=std::min(u,at[0]);v=std::min(v,at[1]);}
+    return u>.8f&&u<.82f&&v<.01f;
+}
+static bool general_menu_page(const Frame& f){
+    return f.mode==6||f.opening==Frame::Opening::save_menu;
 }
 static void resolve_menu_layout(Frame& f,const Frame& prior){
     f.layout_override=-1;f.menu_edge=0;
@@ -98,6 +131,10 @@ static void resolve_menu_layout(Frame& f,const Frame& prior){
             for(size_t j=i;j<i+6;j++){const auto* v=op.vertices[j].p;
                 l=std::min(l,v[0]);r=std::max(r,v[0]);t=std::min(t,v[1]);b=std::max(b,v[1]);}
             if(r-l>128||b-t>80)continue;
+            // A moving selector must not grow the entire page's saved bounds.
+            // Its own position is constrained to the visible area below.
+            if(general_menu_page(f)&&f.w*(f.menu_bottom-f.menu_top)>640*f.h&&
+               menu_hand(op.vertices.data()+i,r-l,b-t))continue;
             if(s.scissor_on){
                 l=std::max(l,640.f*(s.scissor[0]-s.viewport[0])/s.viewport[2]);
                 r=std::min(r,640.f*(s.scissor[0]+s.scissor[2]-s.viewport[0])/s.viewport[2]);
@@ -113,6 +150,12 @@ static void resolve_menu_layout(Frame& f,const Frame& prior){
     // The mode word can switch before the last field fade or the first
     // actual menu draw. Pure composite frames inherit the preceding layout.
     if(scenery&&gameplay_layout(f.mode))return;
+    if(ui&&f.valid&&f.opening==Frame::Opening::none&&(f.mode==1||f.mode==3)&&
+       prior.layout()==f.mode&&centered_menu_composite(f.ops.back(),f.w,f.h)&&
+       f.ops.back().state.viewport[1]==0&&f.ops.back().state.viewport[3]==f.h&&gameplay_canvas(f,f.mode)){
+        f.menu_edge=0;
+        return;
+    }
     if(f.opening!=Frame::Opening::none||f.mode==after_battle_mode)f.layout_override=6;
     else if(scenery&&gameplay_layout(prior.layout()))f.layout_override=prior.layout();
     else if(ui&&!scenery)f.layout_override=6;
@@ -134,24 +177,11 @@ struct WideView {
     // panels are widened to that picture and every block of text, icons or
     // images keeps its size and moves with the place it started at.
     float menu_stretch=1,menu_squeeze=1;
-    std::unordered_map<const Op*,std::vector<float>> menu_moves;
+    struct MenuMove {float x,y;};
+    std::unordered_map<const Op*,std::vector<MenuMove>> menu_moves;
     std::unordered_set<const Op*> menu_sprites;
     static bool menu_canvas_draw(const Op& op){
         return op.target&&!op.clear&&!op.vertices.empty()&&std::abs(op.state.projection[0]-2.f/640)<.00001f;
-    }
-    // The window artwork (borders, fills, hands, gauges, labels) as the EFIGS sheets place it. The
-    // Japanese engine keeps the same artwork in sheets twice as wide and tall, two of the others side
-    // by side: every coordinate is half, the second sheet half a texture to the right.
-    static bool double_sheet(){return engine_layout==&engine_layouts[1];}
-    static std::array<float,2> sheet_uv(const Vertex* q,int corner=0){
-        const float u=q[corner].uv[0][0],v=q[corner].uv[0][1];
-        if(!double_sheet())return {u,v};
-        float left=u;for(int i=0;i<6;++i)left=std::min(left,q[i].uv[0][0]);
-        return {(left>=.5f?u-.5f:u)*2,v*2};
-    }
-    static bool hand(const Vertex* q){
-        float u=1e9f,v=1e9f;for(int i=0;i<6;++i){const auto at=sheet_uv(q,i);u=std::min(u,at[0]);v=std::min(v,at[1]);}
-        return u>.8f&&u<.82f&&v<.01f;
     }
     // A border or a fill of a menu window, never a letter.
     static bool window_piece(const Vertex* q){
@@ -167,12 +197,13 @@ struct WideView {
     }
     void spread_menu(const Frame& frame,double scale,int half_width){
         const float visible=float(frame.w/scale);
+        const bool general=general_menu_page(frame);
         menu_squeeze=640/visible;
         menu_stretch=std::clamp((visible*.5f-16)/half_width,1.f,1.5f);
         outer_width=frame.w;
-        struct Piece {const Op* op;int first,count;Bounds box;int group;bool cursor;};
+        struct Piece {const Op* op;int first,count;Bounds box;int group;bool cursor;float depth;};
         std::vector<Piece> pieces;
-        const float hold=std::numeric_limits<float>::quiet_NaN();
+        const MenuMove hold{std::numeric_limits<float>::quiet_NaN(),0};
         for(const auto& op:frame.ops){
             if(!menu_canvas_draw(op)){
                 // Small sprites the Remaster adds to the finished page are
@@ -196,8 +227,8 @@ struct WideView {
                 const bool window=step==6&&uses_texture(op.state)&&!keyed&&window_piece(q);
                 if(window||box.r-box.l>=400)continue;
                 // The pointing hand follows what it points at and never leads it.
-                const bool cursor=step==6&&std::abs(box.r-box.l-40)<.5f&&std::abs(box.b-box.t-32)<.5f&&hand(q);
-                pieces.push_back({&op,i,step,box,int(pieces.size()),cursor});
+                const bool cursor=step==6&&menu_hand(q,box.r-box.l,box.b-box.t);
+                pieces.push_back({&op,i,step,box,int(pieces.size()),cursor,q->p[2]});
             }
         }
         std::vector<int> order(pieces.size());
@@ -209,10 +240,15 @@ struct WideView {
             for(size_t b=a+1;b<order.size();b++){
                 const Bounds& y=pieces[order[b]].box;
                 if(y.l>x.r+10)break;
+                const auto& left=pieces[order[a]];const auto& right=pieces[order[b]];
+                if(left.cursor||right.cursor)continue;
+                // A confirmation box can overlap a save slot. Keep its text
+                // on its own layer, allowing one UI depth step for shadows.
+                constexpr float depth_step=.0005f/31;
+                if(general&&(left.op->target!=right.op->target||std::abs(left.depth-right.depth)>depth_step+1e-6f))continue;
                 // What a list clips stays apart from what points at it from outside.
-                const auto& sx=pieces[order[a]].op->state;const auto& sy=pieces[order[b]].op->state;
-                if(sx.scissor_on!=sy.scissor_on||memcmp(sx.scissor,sy.scissor,sizeof(sx.scissor)))continue;
-                if(pieces[order[a]].cursor||pieces[order[b]].cursor)continue;
+                const auto& sx=left.op->state;const auto& sy=right.op->state;
+                if(sx.scissor_on!=sy.scissor_on||(sx.scissor_on&&memcmp(sx.scissor,sy.scissor,sizeof(sx.scissor))))continue;
                 const float rows=std::min(x.b,y.b)-std::max(x.t,y.t),columns=std::min(x.r,y.r)-std::max(x.l,y.l);
                 const float height=std::min(x.b-x.t,y.b-y.t),width=std::min(x.r-x.l,y.r-y.l);
                 // Neighbours on a line, or lines stacked into a paragraph or a list column.
@@ -228,24 +264,31 @@ struct WideView {
             if(found==blocks.end())blocks[root(int(i))]=box;
             else{auto& block=found->second;block.l=std::min(block.l,box.l);block.r=std::max(block.r,box.r);}
         }
+        // Selection changes can replace a help line with a longer one. Keep
+        // its left edge fixed even when its length crosses half the canvas.
+        auto offset=[&](int i){
+            const Bounds& block=blocks[root(i)];
+            const float anchor=!general&&block.r-block.l>=320?(block.l+block.r)*.5f:block.l;
+            return (menu_stretch-1)*(anchor-320);
+        };
         for(size_t i=0;i<pieces.size();i++){
-            const Bounds& block=blocks[root(int(i))];
-            const float anchor=block.r-block.l>=320?(block.l+block.r)*.5f:block.l;
             // What the game parks beside its canvas stays out of the wider picture.
             const Bounds& box=pieces[i].box;
-            const float move=box.r<=0?-4096.f:box.l>=640?4096.f:(menu_stretch-1)*(anchor-320);
-            float chosen=move;
-            if(pieces[i].cursor){
+            MenuMove move{box.r<=0?-4096.f:box.l>=640?4096.f:offset(int(i)),0};
+            if(pieces[i].cursor&&box.r>0&&box.l<640){
                 float nearest=1e9f;
                 for(size_t k=0;k<pieces.size();k++){
                     const Bounds& other=pieces[k].box;
                     if(pieces[k].cursor||std::min(box.b,other.b)-std::max(box.t,other.t)<=0||other.l<box.r-10||other.l>box.r+16||other.l-box.r>=nearest)continue;
-                    const Bounds& led=blocks[root(int(k))];
-                    nearest=other.l-box.r;chosen=(menu_stretch-1)*((led.r-led.l>=320?(led.l+led.r)*.5f:led.l)-320);
+                    nearest=other.l-box.r;move.x=offset(int(k));
+                }
+                if(general&&box.b>0&&box.t<480){
+                    move.x=std::clamp(move.x,320-visible*.5f-box.l,320+visible*.5f-box.r);
+                    move.y=std::clamp(0.f,frame.menu_top-box.t,frame.menu_bottom-box.b);
                 }
             }
             auto& moves=menu_moves[pieces[i].op];
-            for(int j=0;j<pieces[i].count;j++)moves[pieces[i].first+j]=chosen;
+            for(int j=0;j<pieces[i].count;j++)moves[pieces[i].first+j]=move;
         }
     }
     const Vertex* menu_layout(const Op& op,const Vertex* vertices,std::vector<Vertex>& result) const {
@@ -261,8 +304,9 @@ struct WideView {
         }
         result.assign(vertices,vertices+op.vertices.size());
         for(size_t i=0;i<result.size();i++){
-            const float move=found->second[i];
-            result[i].p[0]=std::isnan(move)?320+(result[i].p[0]-320)*menu_stretch:result[i].p[0]+move;
+            const auto move=found->second[i];
+            result[i].p[0]=std::isnan(move.x)?320+(result[i].p[0]-320)*menu_stretch:result[i].p[0]+move.x;
+            result[i].p[1]+=move.y;
         }
         return result.data();
     }
@@ -270,7 +314,7 @@ struct WideView {
         return centered_menu_composite(op,drawable_width,drawable_height);
     }
     float horizontal=1;
-    bool battle=false;
+    bool battle=false,world=false;
     GLuint map_target=0;
     int map_right=0;
     const Op* full_map=nullptr;
@@ -288,7 +332,7 @@ struct WideView {
     GLuint battle_backdrop_target=0;
     GLuint battle_capture_plane_target=0;
     std::vector<std::pair<const Op*,const Op*>> battle_screen_meshes;
-    explicit WideView(const Frame& frame,bool requested):drawable_width(frame.w),drawable_height(frame.h),battle(frame.layout()==3){
+    explicit WideView(const Frame& frame,bool requested):drawable_width(frame.w),drawable_height(frame.h),battle(frame.layout()==3),world(frame.layout()==2){
         const int mode=frame.layout();
         if(!requested||frame.field_movie||(!gameplay_layout(mode)&&mode!=6)||frame.w<1||frame.h<1)return;
         if(mode==6){
@@ -320,19 +364,9 @@ struct WideView {
         // Verify a gameplay scissor, not the title, a movie or a save screen.
         const int active_lines=mode==3?432:448;
         inner_width=vp[2];
-        bool scene=false;
-        for(const auto&op:frame.ops){
-            const auto&s=op.state;
-            // Low output resolutions can still render the native scene at
-            // 1280x960. Identify that canvas independently of the final blit.
-            auto target=frame.targets.find(op.target);
-            if(op.target&&s.scissor_on&&s.viewport[2]>0&&s.viewport[3]>0&&
-               std::abs(s.viewport[2]*3-s.viewport[3]*4)<=4&&
-               target!=frame.targets.end()&&target->second.w==s.viewport[2]&&target->second.h==s.viewport[3]&&
-               std::abs(s.scissor[3]-s.viewport[3]*active_lines/480)<=2&&s.scissor[2]>=s.viewport[2]-2&&
-               std::abs(s.projection[0]-2.f/640)<.00001f){scene=true;scene_width=s.viewport[2];scene_height=s.viewport[3];break;}
-        }
+        const auto* scene=gameplay_canvas(frame,mode);
         if(!scene)return;
+        scene_width=scene->state.viewport[2];scene_height=scene->state.viewport[3];
         outer_height=int(std::lround(frame.h*480./active_lines));
         int natural_width=int(std::lround(inner_width*480./active_lines));
         outer_width=mode==1?std::min(natural_width,frame.w):frame.w;
@@ -1026,9 +1060,13 @@ struct WideView {
         projection[12]-=tiled_plane_shift(op)*projection[0];
         glMatrixMode(GL_PROJECTION);glLoadMatrixf(projection);
         if(s.scissor_on&&(s.scissor[0]!=0||s.scissor[2]!=scene_width)){
-            // Some native clips use an inclusive last pixel. Compressing a
-            // nearly full-width clip would cut every wide flash back to 4:3.
-            if(battle&&std::abs(s.scissor[0])<=1&&std::abs(s.scissor[0]+s.scissor[2]-scene_width)<=2){
+            // Both gameplay_canvas and the direct world renderer accept up to
+            // two pixels of rounding on the 448-line canvas. Squeezing such
+            // a clip back to 4:3 loses the outer terrain on just those draws.
+            // Keep inset-map shifts and intentional HUD crops independent.
+            const bool world_canvas=world&&!full_map&&shift==0&&std::abs(s.scissor[0])<=2&&
+                std::abs(s.scissor[2]-scene_width)<=2&&std::abs(s.scissor[3]-scene_height*448/480)<=2;
+            if((world_canvas||(battle&&std::abs(s.scissor[0])<=1))&&std::abs(s.scissor[0]+s.scissor[2]-scene_width)<=2){
                 glScissor(0,s.scissor[1],scene_width,s.scissor[3]);return;
             }
             const float center=scene_width*.5f;
