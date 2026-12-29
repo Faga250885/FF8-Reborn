@@ -96,15 +96,17 @@ static bool checked_battle(int mode){
             audit.until_check+=audit.period;
             return true;
         }
+        // A late or unreadable result says nothing about the picture. Check this
+        // tick instead, without the 30-frame warmup that would stall a slow card.
         if(status==BattleParity::Status::failed)audit.pack.cooldown=10;
-        audit.reset();
+        else audit.reset();
     }
     ++battle_cost.checks;
     submit_parity_samples();
     const GLenum error=glGetError();
     if(early&&!error&&audit.queue())return true;
     // Unavailable readback, a failed audit, or a busy fence at the deadline
-    // uses this tick's synchronous test. A rejection requires 30 fresh passes.
+    // uses this tick's synchronous test. Only a mismatch requires 30 fresh passes.
     const bool ok=collect_parity(error);
     audit.matched=ok?audit.matched+1:0;
     audit.until_check=audit.period;

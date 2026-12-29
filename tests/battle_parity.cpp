@@ -84,6 +84,16 @@ int main(){
     audit.poll=poll;
     std::string report;audit.report([&](const char* line){report=line;});
     demand(report.find("timeouts 2 | errors 2")!=std::string::npos&&!audit.timeouts,"audit statistics");
+    // A card that is always late costs one check per period, never a new warmup.
+    audit.pack.cooldown=0;audit.matched=audit.warmup;audit.until_check=audit.period;audit.poll=busy;
+    unsigned burst=0,longest=0,total=0;
+    for(int i=0;i<22*audit.period;++i){
+        const unsigned passed=parity_ok;
+        demand(tick()&&audit.matched>=audit.warmup,"late result keeps a matching battle trusted");
+        burst=parity_ok!=passed?burst+1:0;total+=burst>0;longest=std::max(longest,burst);
+    }
+    demand(longest==1&&total<=22,"late results never stall consecutive frames");
+    audit.poll=poll;audit.timeouts=0;
     // A delayed mismatch requires a fresh comparison of this tick.
     queue(false);glFinish();
     const auto failures=parity_fail;
