@@ -100,6 +100,8 @@ struct DisplaySettings {
     bool hd_textures=true;
     // The sharp backgrounds of the fields, from the same pack, on a switch of their own.
     bool hd_backgrounds=true;
+    // Optional field movement and analog steering at normal speed and 60 FPS.
+    bool smooth_field_animations=false;
     RetroSettings retro;
     // Earlier versions also stored 90, 120 or -1 (follow the display).
     static constexpr int known_rate(int setting){return !setting||setting==30?setting:60;}
@@ -128,6 +130,7 @@ void DisplaySettings::load(const wchar_t* path){
     field_sides=GetPrivateProfileIntW(L"Display",L"FieldSides",1,path)!=0;
     hd_textures=GetPrivateProfileIntW(L"Display",L"HDTextures",1,path)!=0;
     hd_backgrounds=GetPrivateProfileIntW(L"Display",L"HDBackgrounds",1,path)!=0;
+    smooth_field_animations=GetPrivateProfileIntW(L"Display",L"SmoothFieldAnimations",0,path)==1;
     fps_counter=std::clamp(int(GetPrivateProfileIntW(L"Display",L"FPSCounter",0,path)),0,3);
     const int scale=std::clamp(int(GetPrivateProfileIntW(L"Menu",L"ScalePercent",100,path)),min_menu_scale,max_menu_scale);
     menu_scale=((scale+menu_scale_step/2)/menu_scale_step)*menu_scale_step;

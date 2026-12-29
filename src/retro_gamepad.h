@@ -202,9 +202,44 @@ static DWORD filter_game_pad(DWORD result,DWORD id,XINPUT_STATE* state){
     }
     return result;
 }
+// The EFIGS game reads the first connected XInput slot. Observe only
+// those reads, never a separate menu poll. This may run on an input thread.
+namespace field_stick {
+struct Axes {int x,y;};
+static std::atomic<uint64_t> samples[4]{};
+static void observe(DWORD id,DWORD result,const XINPUT_STATE* state,bool dpad,DWORD tick){
+    if(id>=4)return;
+    if(result!=ERROR_SUCCESS||!state){samples[id]=0;return;}
+    // Retain a neutral first pad to prevent other controllers steering it.
+    const bool block=dpad||capture_pad.load()||release_pad[id].load();
+    const auto& pad=state->Gamepad;
+    const uint32_t axes=block?0u:uint32_t(uint16_t(pad.sThumbLX))|(uint32_t(uint16_t(pad.sThumbLY))<<16);
+    // Reserve all-zero for a disconnected controller, even at timer wrap.
+    samples[id]=(uint64_t(tick?tick:1)<<32)|axes;
+}
+static Axes current(DWORD tick){
+    if(capture_pad.load())return {};
+    for(int i=0;i<4;++i){
+        const uint64_t packed=samples[i].load();
+        if(!packed)continue;
+        const auto age=LONG(tick-DWORD(packed>>32));
+        // A newer sample raced the clock read. Do not fall through to pad 2.
+        if(age<0)return {};
+        if(age>50)continue;
+        if(release_pad[i].load())return {};
+        return {int16_t(packed&0xffff),int16_t((packed>>16)&0xffff)};
+    }
+    return {};
+}
+}
 static ReadPad game_read=nullptr;
 static DWORD WINAPI game_pad(DWORD id,XINPUT_STATE* state){
-    return filter_game_pad(game_read(id,state),id,state);
+    const DWORD result=game_read(id,state);
+    constexpr WORD dirs=XINPUT_GAMEPAD_DPAD_UP|XINPUT_GAMEPAD_DPAD_DOWN|XINPUT_GAMEPAD_DPAD_LEFT|XINPUT_GAMEPAD_DPAD_RIGHT;
+    const bool dpad=result==ERROR_SUCCESS&&state&&(state->Gamepad.wButtons&dirs);
+    filter_game_pad(result,id,state);
+    field_stick::observe(id,result,state,dpad,GetTickCount());
+    return result;
 }
 static DWORD WINAPI glfw_pad(DWORD id,XINPUT_STATE* state){
     auto read=system_pad();

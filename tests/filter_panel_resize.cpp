@@ -190,6 +190,12 @@ int main(){
                 layout.x+layout.w<=width,"actual size increases at every stop and fits");
             previous_width=layout.w;
             const int footer=std::min(ui::footer_top(page,true),layout.canvas_height-ui::footer_height-2);
+            const auto display=ui::place(Section::Display,false,width,height,counter);
+            const int bottom=std::min(ui::footer_top(Section::Display,false),display.canvas_height-ui::footer_height-2);
+            for(auto id:display_order){
+                const int y=ui::DisplayRows(id,bottom).y(id);
+                demand(y>=ui::first_y&&y+ui::display_row<=bottom-5,"selected row outside visible display page");
+            }
             int first_offset=-1;
             for(auto id:filter_order){
                 const auto view=ui::filter_page(id,true,footer);

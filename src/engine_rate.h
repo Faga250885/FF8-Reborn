@@ -45,40 +45,67 @@ static unsigned blended=0,blend_skips=0;
 static bool active(){return field&&stage>=2;}
 // A translated guest function returns by popping its return slot.
 static void guest_return(void* cpu){*(uint32_t*)((BYTE*)cpu+0x2c)+=4;}
-// Outside the 30 Hz script pass every entity's animation step is halved, so
-// code that runs each tick (player and followers) advances half a keyframe.
-static int16_t full_step[32];static bool steps_halved=false;
+#include "field_motion.h"
 static unsigned entity_count(uint32_t& list){
     uint8_t count=0;list=0;
     if(!native_pose::fetch(others,&list,4)||!list||!native_pose::fetch(other_count,&count,1))return 0;
+    if(list>UINT32_MAX-field_motion::stride*std::min<unsigned>(count,32))return 0;
     return std::min<unsigned>(count,32);
 }
-static void restore_steps(){
-    if(!steps_halved)return;steps_halved=false;
-    uint32_t list=0;const unsigned count=entity_count(list);
-    for(unsigned i=0;i<count;++i)if(full_step[i])
-        if(auto step=(int16_t*)native_pose::writable_guest(list+i*0x264+0x208,2))if(*step==full_step[i]/2||*step==full_step[i]-full_step[i]/2)*step=full_step[i];
-}
-// Only animations with more than one keyframe are slowed: a single-frame
-// pose must keep a whole position, or the engine rebuilds it every tick.
-static void halve_steps(){
-    uint32_t list=0;const unsigned count=entity_count(list);
-    memset(full_step,0,sizeof(full_step));
-    for(unsigned i=0;i<count;++i){
-        uint8_t slot=0;uint32_t model=0;uint16_t length=0;
-        if(!native_pose::fetch(list+i*0x264+0x256,&slot,1)||slot>=32||!native_pose::fetch(models+4u*slot,&model,4)||!model||
-           !native_pose::fetch(model+0xc,&length,2)||length<=16)continue;
-        if(auto step=(int16_t*)native_pose::writable_guest(list+i*0x264+0x208,2))if(*step){full_step[i]=*step;*step/=2;}
+// The animation step belongs to the actor. Walk, run and idle can replace
+// the clip on the same model without writing a new step.
+struct FieldActor {
+    uint32_t actor,model;
+    uint16_t field_id,script_id;
+    uint8_t slot;
+    bool read_actor(uint32_t address,uint16_t id){
+        actor=address;field_id=id;script_id=0;
+        return native_pose::fetch(actor+0x256,&slot,1)&&slot<32&&
+            native_pose::fetch(models+4u*slot,&model,4)&&model&&model<=UINT32_MAX-0x54&&
+            (!efigs()||native_pose::fetch(actor+field_motion::script,&script_id,2));
     }
-    steps_halved=true;
-}
-// The tick in between takes what is left of an odd step (a step of 5 goes by as 2 and 3).
-static void step_the_rest(){
+    bool same_actor(const FieldActor& c)const{
+        return actor==c.actor&&field_id==c.field_id&&script_id==c.script_id&&slot==c.slot&&model==c.model;
+    }
+};
+struct ActorClip : FieldActor {
+    uint32_t data;
+    uint16_t length;
+    bool read_clip(){
+        struct {uint32_t data;uint16_t length,bones;} clip;
+        if(!native_pose::fetch(model+8,&clip,sizeof(clip))||!clip.data)return false;
+        data=clip.data;length=clip.length;
+        return true;
+    }
+    bool operator==(const ActorClip& c)const{
+        return same_actor(c)&&data==c.data&&length==c.length;
+    }
+};
+struct HalfStep {FieldActor owner;int16_t full,written;};
+static HalfStep steps[32];static bool steps_halved=false;
+// On the inserted tick a step of 5 takes its remaining 3. On the next
+// native tick, restore 5 only if the game still holds our exact last write.
+static void finish_steps(bool inserted){
     if(!steps_halved)return;
     uint32_t list=0;const unsigned count=entity_count(list);
-    for(unsigned i=0;i<count;++i)if(full_step[i]&1)
-        if(auto step=(int16_t*)native_pose::writable_guest(list+i*0x264+0x208,2))if(*step==full_step[i]/2)*step=int16_t(full_step[i]-full_step[i]/2);
+    uint16_t id;
+    if(!count||!native_pose::fetch(engine_layout->field,&id,2)){steps_halved=false;return;}
+    for(unsigned i=0;i<count;++i){
+        auto& s=steps[i];
+        if(!s.full)continue;
+        ActorClip clip;
+        if(!clip.read_actor(list+i*field_motion::stride,id)||!clip.same_actor(s.owner)){s.full=0;continue;}
+        auto step=(int16_t*)native_pose::writable_guest(clip.actor+0x208,2);
+        if(!step||*step!=s.written){s.full=0;continue;}
+        // Never leave a temporary half as the next script's starting rate.
+        // A one-frame pose needs the whole step immediately.
+        if(!inserted||!clip.read_clip()||clip.length<=16){*step=s.full;s.full=0;}
+        else if(s.full&1)*step=s.written=int16_t(s.full-s.full/2);
+    }
+    if(inserted)for(unsigned i=count;i<32;++i)steps[i].full=0;
+    steps_halved=inserted;
 }
+static void restore_steps(){finish_steps(false);}
 // Keep the original scale-based correction on JP, whose field routines differ.
 static int16_t scale_full=0,scale_seen=0;static bool scale_halved=false;
 static void restore_scale(){
@@ -126,18 +153,30 @@ static constexpr CallSite<ReadSpeed> sites[]={
 }
 // Index by model slot. A new clip or actor can reuse a slot with a cursor
 // exactly one frame past the previous one. That is not a continuous step.
-struct ScriptPose {
-    uint32_t actor,model,data;
+struct ScriptPose : ActorClip {
     uint16_t position;
 };
 static ScriptPose script_before[32],script_after[32];
-static void script_positions(ScriptPose* into){
+static void script_positions(bool after){
+    ScriptPose* into=after?script_after:script_before;
     std::fill_n(into,32,ScriptPose{});
     uint32_t list=0;const unsigned count=entity_count(list);
+    uint16_t id;
+    if(after){steps_halved=false;std::fill_n(steps,32,HalfStep{});}
+    if(!count||!native_pose::fetch(engine_layout->field,&id,2))return;
     for(unsigned i=0;i<count;++i){
-        uint8_t slot=0;ScriptPose p{list+i*0x264};
-        if(native_pose::fetch(p.actor+0x256,&slot,1)&&slot<32&&native_pose::fetch(models+4u*slot,&p.model,4)&&p.model&&
-           native_pose::fetch(p.model+8,&p.data,4)&&p.data&&native_pose::fetch(p.model+0x52,&p.position,2))into[slot]=p;
+        ScriptPose p{};
+        if(!p.read_actor(list+i*field_motion::stride,id)||!p.read_clip()||!native_pose::fetch(p.model+0x52,&p.position,2))continue;
+        if(after&&p.length>16){
+            // Single-frame poses require a whole position. Reuse the clip
+            // lookup above for all other actors, including followers.
+            auto step=(int16_t*)native_pose::writable_guest(p.actor+0x208,2);
+            if(step&&*step){
+                steps[i]={p,*step,int16_t(*step/2)};
+                *step=steps[i].written;steps_halved=true;
+            }
+        }
+        into[p.slot]=p;
     }
 }
 static void jp_script_pass(void* cpu){
@@ -159,7 +198,7 @@ static void __cdecl entities(void* cpu){
             ++skipped;
             if(stage>=3){
                 if(efigs())field_dialogue::skipped_tick();
-                step_the_rest();
+                finish_steps(true);
             }
             guest_return(cpu);return;
         }
@@ -167,11 +206,11 @@ static void __cdecl entities(void* cpu){
         if(stage>=3){
             restore_steps();
             if(!efigs())keep_scale_halved(true);
-            script_positions(script_before);
+            script_positions(false);
             if(efigs())field_dialogue::run(cpu);
             else jp_script_pass(cpu);
-            script_positions(script_after);
-            halve_steps();if(!efigs())keep_scale_halved(false);return;
+            script_positions(true);
+            if(!efigs())keep_scale_halved(false);return;
         }
     } else {restore_steps();if(!efigs())restore_scale();}
     entities_original(cpu);
@@ -187,7 +226,21 @@ static bool store(uint32_t address,const BYTE* data,size_t length){
     }
     return true;
 }
-struct Patch {uint32_t address;std::vector<BYTE> bytes;};
+// The packed keyframe size is bounded by the 80-bone limit below. Keep
+// scratch space and backups off the allocator on both 60 Hz pose paths.
+static constexpr unsigned max_bones=80,keyframe_bytes=4+4*max_bones;
+struct Patch {uint32_t address;unsigned size;BYTE bytes[keyframe_bytes];};
+struct PosePatches {
+    Patch entries[32];
+    unsigned count=0;
+    void restore(){
+        // A later backup can contain an earlier edit if two clips overlap.
+        while(count){
+            const auto& p=entries[--count];
+            store(p.address,p.bytes,p.size);
+        }
+    }
+};
 static unsigned script_halves=0;
 // The script ticker compares its cursor with an exclusive end in sixteenths.
 // KEEP holds the last pose. Only a loop returns to its own starting frame,
@@ -195,11 +248,11 @@ static unsigned script_halves=0;
 static bool field_sample(unsigned slot,uint32_t model,uint32_t data,unsigned position,unsigned length,
                          unsigned& fraction,unsigned& next){
     const auto& p=script_after[slot];
-    if(model!=p.model||data!=p.data||position!=p.position)return fraction!=0;
+    if(model!=p.model||data!=p.data||length!=p.length||position!=p.position)return fraction!=0;
     const bool mid=!fraction;
     if(mid){
         const auto& last=script_before[slot];
-        if(!odd||last.actor!=p.actor||last.model!=model||last.data!=data||position!=last.position+16u)return false;
+        if(!odd||!(last==p)||position!=last.position+16u)return false;
     }
     if(efigs()){
         uint32_t flags=0;
@@ -216,14 +269,32 @@ static bool field_sample(unsigned slot,uint32_t model,uint32_t data,unsigned pos
     if(mid){fraction=8;++script_halves;}
     return true;
 }
-static void blend_keyframes(uint32_t table,std::vector<Patch>& patches){
-    for(unsigned i=0;i<32;++i){
+static void blend_limb_angles(BYTE* mix,const BYTE* a,const BYTE* b,unsigned bones,unsigned fraction){
+    for(unsigned bone=2;bone<=bones;++bone){
+        const BYTE* x=&a[4*bone];const BYTE* y=&b[4*bone];BYTE* out=&mix[4*bone];
+        BYTE high=x[3]&0xc0;
+        for(int k=0;k<3;++k){
+            const int shift=2*k,u=x[k]|(((x[3]>>shift)&3)<<8),v=y[k]|(((y[3]>>shift)&3)<<8);
+            const int delta=((v-u+512)&1023)-512;
+            const int r=std::abs(delta)>128?(fraction<8?u:v):(u+delta*(int)fraction/16)&1023;
+            out[k]=(BYTE)r;high|=(BYTE)(((r>>8)&3)<<shift);
+        }
+        out[3]=high;
+    }
+}
+#include "field_rotation.h"
+#include "field_contact.h"
+#include "field_steering.h"
+#include "field_locomotion.h"
+#include "field_turn_pose.h"
+static void blend_keyframes(uint32_t table,PosePatches& patches,const field_locomotion::Sample* player=nullptr){
+    for(unsigned i=0;i<32&&patches.count<std::size(patches.entries);++i){
         uint32_t model=0;BYTE m[0x80];
         if(!native_pose::fetch(table+4*i,&model,4)||!model||!native_pose::fetch(model,m,sizeof(m)))continue;
         const uint16_t position=*(uint16_t*)(m+0x52),length=*(uint16_t*)(m+0xc),bones=*(uint16_t*)(m+0xe);
         const unsigned frame=position>>4,size=4+4*bones;
         const uint32_t data=*(uint32_t*)(m+8);
-        if(*(int32_t*)m==-1||(m[0x60]&1)||(m[0x72]&4)||!bones||bones>80||!data||
+        if(*(int32_t*)m==-1||(m[0x60]&1)||(m[0x72]&4)||!bones||bones>max_bones||!data||
            length<=16||position>=length||uint64_t(data)+((length+15u)>>4)*size>0x100000000ULL)continue;
         unsigned fraction=position&15,next=frame+1;
         if(table==models&&!field_sample(i,model,data,position,length,fraction,next))continue;
@@ -231,43 +302,53 @@ static void blend_keyframes(uint32_t table,std::vector<Patch>& patches){
         if(next*16>=length)next=0;
         if(next==frame)continue;
         const uint32_t at=data+frame*size;
-        bool taken=false;for(const auto& p:patches)taken|=p.address==at;
-        std::vector<BYTE> a(size),b(size);
-        if(taken||!native_pose::fetch(at,a.data(),size)||!native_pose::fetch(data+next*size,b.data(),size)){++blend_skips;continue;}
-        std::vector<BYTE> mix=a;
+        bool taken=false;for(unsigned j=0;j<patches.count;++j)taken|=patches.entries[j].address==at;
+        auto& patch=patches.entries[patches.count];
+        BYTE* a=patch.bytes;
+        BYTE b[keyframe_bytes],mix[keyframe_bytes];
+        if(taken||!native_pose::fetch(at,a,size)||!native_pose::fetch(data+next*size,b,size)){++blend_skips;continue;}
+        memcpy(mix,a,size);
         for(int k=0;k<3;++k){int16_t u,v;memcpy(&u,&a[2*k],2);memcpy(&v,&b[2*k],2);
             int16_t r=(int16_t)(u+((v-u)*(int)fraction)/16);memcpy(&mix[2*k],&r,2);}
-        for(unsigned bone=2;bone<=bones;++bone){
-            const BYTE* x=&a[4*bone];const BYTE* y=&b[4*bone];BYTE* out=&mix[4*bone];
-            if(4*bone+4>size)break;
-            BYTE high=x[3]&0xc0;
-            for(int k=0;k<3;++k){
-                const int shift=2*k,u=x[k]|(((x[3]>>shift)&3)<<8),v=y[k]|(((y[3]>>shift)&3)<<8);
-                const int delta=((v-u+512)&1023)-512;
-                const int r=std::abs(delta)>128?(fraction<8?u:v):(u+delta*(int)fraction/16)&1023;
-                out[k]=(BYTE)r;high|=(BYTE)(((r>>8)&3)<<shift);
-            }
-            out[3]=high;
-        }
-        if(store(at,mix.data(),size)){patches.push_back({at,std::move(a)});++blended;} else ++blend_skips;
+        // Only the controlled player's exclusive field clip opts into
+        // rotation-space interpolation. Shared data keeps its usual path.
+        if(player&&player->slot==i&&player->model==model&&player->data==data&&player->exclusive())
+            field_rotation::subframe(mix,a,b,bones,fraction);
+        else blend_limb_angles(mix,a,b,bones,fraction);
+        // A keyframe crossing a page boundary must be writable on both pages
+        // before touching the first. Otherwise it cannot be restored intact.
+        const unsigned first=4096-(at&4095);
+        if((size<=first||native_pose::writable_guest(at+first,size-first))&&store(at,mix,size)){
+            patch.address=at;patch.size=size;++patches.count;++blended;
+        }else ++blend_skips;
     }
+}
+static void reset_field_animation(){
+    field_locomotion::reset();field_turn_pose::reset();field_contact::reset();field_steering::reset();
 }
 static constexpr Edition world_models={0x25030d8,0x2a071a8};
 static void __cdecl pose(void* cpu){
-    static std::vector<Patch> patches;patches.clear();
+    static PosePatches patches;
+    if(patches.count){pose_original(cpu);return;}
     // The native builder discards the low four bits. Apply the fraction
     // directly to the temporary keyframe and leave the game's cursor alone.
-    if(active()&&stage>=3)blend_keyframes(models,patches);
-    pose_original(cpu);
-    for(const auto& p:patches)store(p.address,p.bytes.data(),p.bytes.size());
+    // Read the player once so limb blending and turning use the same tick.
+    field_locomotion::Sample sample{};
+    const auto* player=field_locomotion::identify(sample)?&sample:nullptr;
+    if(active()&&stage>=3)blend_keyframes(models,patches,player);
+    if(player)field_locomotion::prepare(patches,*player);
+    else reset_field_animation();
+    {field_turn_pose::Guard turn(player);pose_original(cpu);}
+    patches.restore();
 }
 static void (__cdecl *world_pose_original)(void*);
 static int world_stage_now();
 static void __cdecl world_pose(void* cpu){
-    static std::vector<Patch> patches;patches.clear();
+    static PosePatches patches;
+    if(patches.count){world_pose_original(cpu);return;}
     if(world_stage_now()>=2&&!(world_test&16))blend_keyframes(world_models,patches);
     world_pose_original(cpu);
-    for(const auto& p:patches)store(p.address,p.bytes.data(),p.bytes.size());
+    patches.restore();
 }
 // Animation positions of a model table, advanced by the engine one keyframe
 // (16 units) per original tick: keep 1/divisor of each advance.
@@ -666,6 +747,12 @@ static bool install(){
     if(efigs()){
         for(const auto& site:field_movement::sites)if(!redirect(site))return false;
         for(const auto& site:field_dialogue::sites)if(!redirect(site))return false;
+        // The two optional motion samples can fail independently. An
+        // unknown call keeps the original steering or contact behavior.
+        field_contact::installed=matches(field_contact::site)&&redirect(field_contact::site);
+        field_steering::installed=matches(field_steering::site)&&redirect(field_steering::site);
+        if(!field_contact::installed)log("field motion: contact sampling unavailable\n");
+        if(!field_steering::installed)log("field motion: native steering only\n");
     }else if(!redirect(jp_player))return false;
     native_pose::stage_observer=battle::stage_seen;
     // Every call of the engine's mesh routine except the stage's own, which
@@ -698,6 +785,7 @@ static bool lent=false;
 static void apply(){
     const bool full=rate==60&&!lent;
     if(full!=(stage>=3)){
+        reset_field_animation();
         field_dialogue::clear();
         std::fill_n(script_after,32,ScriptPose{});
     }
@@ -728,6 +816,11 @@ static void load(){
     if(hooks)sites::add_gates();
     char line[128];snprintf(line,sizeof(line),"Engine rate: %s%s\n",hooks?"available":"not available",fixed?" (stages fixed by marker)":"");log(line);
 }
+static void observe_field_tick(int mode,uint32_t frames){
+    // The field loop is the only writer of this counter.
+    field=stage>=1&&mode==1&&frames!=swap_frames;swap_frames=frames;
+    if(!field){field_dialogue::clear();reset_field_animation();}
+}
 static void tick(int mode,double time){
     if(!test||!engine)return;
     own_compositor_flush();
@@ -751,9 +844,7 @@ static void tick(int mode,double time){
         if(mode!=last||h[2]!=last_main){last=mode;last_main=h[2];char line[160];snprintf(line,sizeof(line),"engine handlers mode %d: %x %x %x %x %x %x %x\n",mode,h[0],h[1],h[2],h[3],h[4],h[5],h[6]);log(line);}}
     double& interval=*(double*)(state+0xbe8);
     uint32_t frames=0;native_pose::fetch(field_frames,&frames,4);
-    // The field loop is the only writer of this counter.
-    field=stage>=1&&mode==1&&frames!=swap_frames;swap_frames=frames;
-    if(!field)field_dialogue::clear();
+    observe_field_tick(mode,frames);
     if(interval!=written){
         base=interval;
         if(stats&&logged<6){++logged;char line[128];snprintf(line,sizeof(line),"engine interval %.0f mode %d\n",interval,mode);log(line);}
