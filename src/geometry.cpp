@@ -3539,6 +3539,19 @@ static void submit_parity_samples(GLuint native_source=0){
     blit(reference_target.fbo,parity_samples.fbo,width,height,160,90,GL_COLOR_BUFFER_BIT);
     blit(test_target.fbo,parity_samples.fbo,width,height,160,90,GL_COLOR_BUFFER_BIT,0,0,90);
 }
+struct ParityScore {
+    unsigned difference=0,bad=0;
+    explicit ParityScore(const BYTE* a){
+        const BYTE* b=a+parity_plane_bytes;
+        for(size_t i=0;i<parity_plane_bytes;i+=4)for(unsigned c=0;c<3;++c){
+            const int d=std::abs(int(a[i+c])-int(b[i+c]));
+            difference+=d;
+            bad+=d>8;
+        }
+    }
+    double mean()const{return difference/(160.*90*3);}
+    bool matches()const{return mean()<0.75&&bad<160*90*3/100;}
+};
 static bool collect_parity(GLenum submission_error=GL_NO_ERROR,bool queued=false){
     static std::vector<BYTE> samples(parity_storage_bytes);
     BYTE* a=samples.data();
@@ -3554,18 +3567,12 @@ static bool collect_parity(GLenum submission_error=GL_NO_ERROR,bool queued=false
         pBindBuffer(GL_PIXEL_PACK_BUFFER,0);
         ParityReadState::read(parity_samples.fbo,a);
     }
-    unsigned difference=0,bad=0;
-    for(size_t i=0;i<parity_plane_bytes;i+=4)for(unsigned c=0;c<3;++c){
-        const int d=std::abs(int(a[i+c])-int(b[i+c]));
-        difference+=d;
-        bad+=d>8;
-    }
-    const double error=difference/(160.*90*3);
-    GLenum error_code=glGetError();if(submission_error)error_code=submission_error;bool ok=!error_code&&error<0.75&&bad<160*90*3/100;
+    const ParityScore score(a);
+    GLenum error_code=glGetError();if(submission_error)error_code=submission_error;bool ok=!error_code&&score.matches();
     current.infirmary_room=current.mode==1?infirmary::room_id():-1;
     current.infirmary_top=current.infirmary_room>=0?infirmary::camera_top(current.infirmary_room,samples):-1;
     field_blur::prepare(current);
-    if(!ok){char line[180];snprintf(line,sizeof(line),"parity rejected: mean %.4f bad %u ops %zu vertices %u GL 0x%x\n",error,bad,current.ops.size(),current.vertex_count,error_code);
+    if(!ok){char line[180];snprintf(line,sizeof(line),"parity rejected: mean %.4f bad %u ops %zu vertices %u GL 0x%x\n",score.mean(),score.bad,current.ops.size(),current.vertex_count,error_code);
         if(parity_fail%30==0||(deck_renderer&&parity_fail<8)){
             log(line);
             if(deck_renderer){
@@ -3589,29 +3596,7 @@ static bool parity(){
     submit_parity_samples();
     return collect_parity();
 }
-// The check draws the whole scene once more and waits for the card to hand back a sample of it. On a
-// Steam Deck, where the processor and the card then wait for each other, that cost a battle its 60.
-// A battle is checked frame by frame while it opens and once a second from then on; a frame that does
-// not match brings the full check back. Everything else is checked as before.
-static bool checked_battle(int mode){
-    static unsigned matched=0,since=0;
-#ifdef GEO_QA_FULL
-    static const bool always=GetFileAttributesA("FF8_geometry_check_all.enabled")!=INVALID_FILE_ATTRIBUTES;
-    if(always)matched=0;
-#endif
-    if(mode!=3||previous.mode!=3||previous.w!=width||previous.h!=height)matched=0;
-    if(matched>=30&&++since<60)return true;
-    since=0;
-#ifdef GEO_NATIVE_CAPTURE
-    const double began=now();
-#endif
-    const bool ok=parity();
-#ifdef GEO_NATIVE_CAPTURE
-    if(mode==3){battle_cost.check+=now()-began;++battle_cost.checks;}
-#endif
-    matched=ok?matched+1:0;
-    return ok;
-}
+#include "battle_parity.h"
 // The native samples and the wide candidate belong to this same game tick.
 // Submit the candidate while the GPU transfers the samples. Only commit it
 // after validation, so a rejected frame leaves the game's drawable intact.
@@ -3643,6 +3628,7 @@ static void reset_building(){
 }
 static void publish(){
     std::swap(previous,current);std::swap(current,building);reset_building();width=current.w;height=current.h;
+    if(previous.mode==3&&(current.mode!=3||previous.w!=width||previous.h!=height))battle_parity.reset();
 }
 static unsigned frame_waits=0;
 static double requested_wait=0,reclaimed_wait=0;
@@ -3670,6 +3656,7 @@ static void stats(){static double last=0;static unsigned ps=0;
         write_stats(line);
      }
      c={};}
+    battle_parity.report(write_stats);
 #endif
     {
         static unsigned reported_foreign=0;
@@ -4739,6 +4726,7 @@ static void forget_deleted_context(){
     deck_native_layout_wait=false;world_capture_time=0;world_frame_stats={};
     world_original_frames=0;world_original_intervals=0;
     world_readback={};
+    battle_parity={};
     vertex_policy={};
     vertex_stream=0;
     loaded=false;context=nullptr;dc=nullptr;thread=0;
