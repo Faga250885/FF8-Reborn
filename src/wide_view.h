@@ -316,7 +316,7 @@ struct WideView {
         }
         // A leading status marker (such as the GF learning triangle)
         // is part of its row, but not the start of the icon column. Look
-        // for two nearby rows on the same layer that start at this icon's X.
+        // for two nearby rows of the same list that start at this icon's X.
         std::unordered_map<int,float> column;
         if(fixed_page)for(size_t i=0;i<pieces.size();++i){
             const auto& icon=pieces[i];const auto& a=icon.box;
@@ -326,11 +326,13 @@ struct WideView {
                a.b-a.t<16||a.b-a.t>32||block.b-block.t>40||column.count(group))continue;
             const auto first=std::lower_bound(order.begin(),order.end(),a.l-.5f,
                 [&](int j,float l){return pieces[j].box.l<l;});
+            // The game draws each row of a list a few depth steps behind the last.
+            constexpr float row_depths=.0005f/31*16;
             float row=0;bool found=false;
             for(auto k=first;k!=order.end();++k){
                 const auto& other=pieces[*k];const auto& b=other.box;
                 if(b.l>a.l+.5f)break;
-                if(other.cursor||other.count!=6||!same_target_and_clip(icon,other)||!same_layer(icon,other)||
+                if(other.cursor||other.count!=6||!same_target_and_clip(icon,other)||std::abs(icon.depth-other.depth)>row_depths||
                    std::abs(blocks.at(root(*k)).l-a.l)>.5f||
                    std::abs(b.t-a.t)<18||std::abs(b.t-a.t)>104)continue;
                 if(found&&std::abs(row-b.t)>=18){column[group]=a.l;break;}
