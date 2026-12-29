@@ -5091,6 +5091,8 @@ static DWORD WINAPI initialize(void* module){
     {
         log(native_pose::install_stage()?"battle stage direction-aware widescreen clip enabled\n":"battle stage call unrecognized\n");
         log(native_pose::install_world()?"world wide clipping enabled\n":"world wide clipping unavailable\n");
+        if(!native_pose::world_projection::install((BYTE*)engine+engine_layout->terrain_target))
+            log("world map: close terrain corners left as the game has them\n");
     }
 #endif
     try{

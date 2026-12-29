@@ -106,6 +106,7 @@ static void __cdecl projected(void*cpu){
         }
     }
 }
+#include "world_projection.h"
 static int world_margin(){
     return height>0?std::clamp(int(std::ceil(896.*width/height))-1280+8,0,8192):512;
 }
