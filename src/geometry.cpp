@@ -4696,6 +4696,9 @@ static bool install_game_delay(){
 // The driver has already destroyed the old objects when this is called. Drop
 // their names without GL deletes: a new context may reuse exactly those names.
 static void forget_deleted_context(){
+#ifdef GEO_NATIVE_CAPTURE
+    engine_rate::discard_field_steps();
+#endif
     retro_panel_draw::forget();
     update_notice::tile={};
     filter_notice::tile={};

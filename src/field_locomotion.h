@@ -136,7 +136,12 @@ static void prepare_player(PosePatches& patches,const Sample& s){
         h.stride.begin(s);memcpy(h.displayed,target,s.size());
     };
     bool moved;
-    if(!s.continuous_from(p,moved)){seed();return;}
+    if(!s.continuous_from(p,moved)){
+        // A new script can reuse the same actor inside the two-tick NPC
+        // contact window. Keep only a probe from this first tick.
+        if(field_contact::hit.tick!=s.tick)field_contact::reset();
+        seed();return;
+    }
     const bool same=s==p&&s.clip==p.clip;
     auto display=[&](){
         if(!apply(s,target,h.displayed,patches)){reset();return false;}

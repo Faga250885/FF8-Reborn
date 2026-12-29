@@ -149,6 +149,62 @@ static void step_lifetime(){
     step_case(16);cell<uint16_t>(model+0xc)=16;rate::odd=true;rate::entities(cpu);
     assert(step==16);rate::restore_steps();
 }
+static void reload_steps(){
+    uint32_t cpu[32]{};
+    auto& frame=cell<uint32_t>(rate::field_frames);
+    auto& step=cell<int16_t>(actor+0x208);
+    auto begin=[&](int speed,uint32_t at=91){
+        rate::swap_frames=at-1;rate::observe_field_tick(1,frame=at);
+        step_case(speed);rate::odd=true;rate::entities(cpu);
+        assert(observed==speed&&step==speed/2);
+    };
+    // A menu or movie can present repeatedly with a stopped field clock.
+    // Leaving the room live must preserve both halves, even at tick wrap.
+    for(int mode:{1,6,2,3})for(int speed:{16,17,-17,1,-1}){
+        begin(speed,UINT32_MAX);
+        rate::observe_field_tick(mode,frame);
+        rate::observe_field_tick(mode,frame);
+        assert(step==speed);
+        rate::observe_field_tick(1,++frame);
+        rate::entities(cpu);assert(step==speed-speed/2);
+        rate::entities(cpu);assert(observed==speed);
+        rate::restore_steps();assert(step==speed);
+    }
+    // Same field, script, model and slot. The freshly loaded rate is
+    // indistinguishable from the outgoing half by value alone.
+    for(bool enabled:{false,true})for(bool second:{false,true})for(int speed:{16,17,-17}){
+        geo::display_settings.smooth_field_animations=enabled;
+        for(bool gap:{false,true}){
+            begin(speed);
+            if(second){++frame;rate::entities(cpu);}
+            const int fresh=step;
+            if(gap)rate::observe_field_tick(0,frame);
+            step_case(fresh);frame=1;
+            // A direct return can run the new script before the first swap.
+            if(gap)rate::observe_field_tick(1,frame);
+            rate::entities(cpu);
+            if(!gap)rate::observe_field_tick(1,frame);
+            if(!second){assert(step==fresh);++frame;rate::entities(cpu);}
+            assert(observed==fresh);
+            rate::restore_steps();assert(step==fresh);
+        }
+    }
+    geo::display_settings.smooth_field_animations=false;
+    // Even a reload that keeps the counter cannot claim an old half.
+    begin(16);rate::observe_field_tick(0,frame);
+    step_case(8);rate::observe_field_tick(1,++frame);
+    rate::entities(cpu);rate::entities(cpu);assert(observed==8);
+    rate::restore_steps();
+    // On a handoff to native pacing the first script sees the whole rate.
+    begin(17);rate::observe_field_tick(6,frame);
+    assert(rate::lend(true));rate::entities(cpu);
+    assert(observed==17&&step==17);assert(rate::lend(false));
+    // Context teardown may occur without a swap or clock reset.
+    begin(16);rate::discard_field_steps();step_case(8);
+    assert(!rate::steps_halved&&!rate::script_after[slot].model);
+    rate::entities(cpu);rate::entities(cpu);assert(observed==8);
+    rate::restore_steps();
+}
 // Exercise all model slots at the largest supported frame size. The first
 // keyframe starts eight bytes from a page boundary.
 static void pose_capacity(){
@@ -228,6 +284,7 @@ int main(){
         cell<uint32_t>(rate::others)=actor;
         cell<uint8_t>(rate::other_count)=1;
         step_lifetime();
+        reload_steps();
     }
     engine_layout=&engine_layouts[0];
     pose_capacity();
