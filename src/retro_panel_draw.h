@@ -248,12 +248,19 @@ static void draw_display(Canvas& c,int selected,retro_panel::UpdateState update,
     const DisplayRows rows(selected,footer);
     const wchar_t* counter_sizes[]={menu_locale::text(L"Off"),menu_locale::text(L"Small"),menu_locale::text(L"Medium"),menu_locale::text(L"Large")};
     const int rate=display_settings.fps_setting;
-    const wchar_t* fps=menu_locale::text(!rate?L"Original":rate==30?L"30 FPS":L"60 FPS");
+    const auto rate_name=[](int rate){return menu_locale::text(!rate?L"Original":rate==30?L"30 FPS":L"60 FPS");};
+    const wchar_t* fps=rate_name(rate);
     const wchar_t* labels[]={menu_locale::text(L"Full-screen map"),menu_locale::text(L"Aspect ratio"),menu_locale::text(L"Frame rate"),menu_locale::text(L"Blurred sidebars"),menu_locale::text(L"FPS counter")};
     const wchar_t* values[]={display_settings.atlas?L"Reborn":menu_locale::text(L"Original"),display_settings.wide?menu_locale::text(L"Widescreen"):menu_locale::text(L"Original (4:3)"),
         fps,display_settings.field_sides?menu_locale::text(L"On"):menu_locale::text(L"Off"),counter_sizes[display_settings.fps_counter]};
     for(int i=Map;i<=Counter;++i)
         row_label(c,i,selected,rows.y(i),display_row,labels[i-Map],values[i-Map],display_width-9);
+    for(const auto& [id,title]:{std::pair{FieldFPS,L"Towns (experimental)"},std::pair{WorldFPS,L"World map (experimental)"},
+                                std::pair{BattleFPS,L"Battles (experimental)"}}){
+        const int own=display_settings.zone_fps[id-FieldFPS];
+        row_label(c,id,selected,rows.y(id),display_row,menu_locale::text(title),
+                  own==DisplaySettings::same_fps?menu_locale::text(L"Same"):rate_name(own),display_width-9,ink,ink,6);
+    }
     for(const auto& [id,title,spread]:{std::tuple{BattleMenus,L"Battle menus",display_settings.wide_battle_menus},
                                        std::tuple{GeneralMenus,L"General menus",display_settings.wide_menus}}){
         const bool wide=display_settings.wide;
@@ -401,6 +408,9 @@ static std::wstring help(int selected,const RetroSettings& s,retro_panel::Update
             return menu_locale::text(L"Enter / A records a shortcut. Left restores its default.");
         case Aspect:return menu_locale::text(L"Set the game screen format.");
         case FPS:return menu_locale::text(L"Original keeps the game's own rate: 15 FPS in battles, 30 elsewhere.");
+        case FieldFPS:return menu_locale::text(L"Rate of towns and other scenes. Same: the frame rate above.");
+        case WorldFPS:return menu_locale::text(L"Rate of the world map. If it runs in slow motion, try 30 FPS.");
+        case BattleFPS:return menu_locale::text(L"Rate of battles. Original: 15 FPS.");
         case BattleMenus:return menu_locale::text(display_settings.wide?L"Commands and HP at the screen edges, or in the middle as in the original.":L"Needs the widescreen aspect ratio.");
         case GeneralMenus:return menu_locale::text(display_settings.wide?L"Main menu, items, shops, results, title and small map.":L"Needs the widescreen aspect ratio.");
         case Map:return menu_locale::text(L"Choose the artwork for the full-screen map.");
@@ -560,7 +570,8 @@ static bool draw(const RetroSettings& settings,int selected,GLuint target,int w,
                                     settings.motion_blur,w,h,settings.auto_lines,int(page),settings.tv_enabled,display_settings.menu_scale,retro_panel::confirm_close,int(retro_panel::close_choice),retro_panel::choosing_section,int(retro_panel::pending_section),
                                     int(display_settings.menu_shortcut),int(display_settings.previous_filter_shortcut),int(display_settings.next_filter_shortcut),retro_panel::recording_shortcut,retro_panel::shortcut_target,int(retro_panel::shortcut_candidate),retro_panel::shortcut_progress,retro_panel::shortcut_too_many,retro_panel::shortcut_conflict,retro_panel::update_choice_open,retro_panel::close_update_now,retro_panel::update_close_failed,display_settings.fps_setting+100*int(display_settings.wide_battle_menus)+200*int(display_settings.wide_menus),
                                     retro_panel::field_animations_available()+2*retro_panel::cheat_ready[0]+4*retro_panel::cheat_ready[1],
-                                    int(display_settings.smooth_field_animations)+2*display_settings.draw_100+4*display_settings.ap_multiplier};
+                                    int(display_settings.smooth_field_animations)+2*display_settings.draw_100+4*display_settings.ap_multiplier+
+                                    100*(display_settings.zone_fps[0]+1)+10000*(display_settings.zone_fps[1]+1)+1000000*(display_settings.zone_fps[2]+1)};
     UpdateMeter meter=last_meter;
     unsigned update_revision=0;
 #ifdef GEO_NATIVE_CAPTURE

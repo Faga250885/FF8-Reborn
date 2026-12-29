@@ -505,7 +505,7 @@ static bool first=false;
 // frame). The battle keeps its speed; the frames left out are the in-between ones.
 static int frames_per_tick=4,showing=4;
 // Four frames a tick make 60 a second, two make 30 (the menu's choice).
-static int most_frames(){return rate==30?2:4;}
+static int most_frames(){return battle_rate==30?2:4;}
 static unsigned over_ticks=0,under_ticks=0,stat_reduced=0;
 static BattleCost& cost=battle_cost;
 static double left_at=0,left_swap=0;
@@ -636,7 +636,7 @@ static void (__cdecl *flash_original)(void*);
 static void (__cdecl *color_original)(void*);
 template<int N> static void __cdecl step(void* cpu){
     // At 30 it is the game's own: it already draws the swirl 30 times a second.
-    if(battle_stage<2||rate==30){original[N](cpu);return;}
+    if(battle_stage<2||battle_rate==30){original[N](cpu);return;}
     count=rd32(reg(cpu,0x2c)+4);
     if(boosted()){
         // The game's speed-up: its swirl takes a step every 11 ms. Whole steps, 90 a second, the counter left to the game.

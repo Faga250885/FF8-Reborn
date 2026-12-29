@@ -16,8 +16,8 @@
 namespace engine_rate {
 static bool test=false,field=false,fixed=false;
 static int stage=0,world_stage=0,battle_stage=0,world_test=0;
-// The menu's choice: 0 (the game's own cadence), 30 or 60.
-static int rate=0;
+// The menu's choice for each kind of scene: 0 (the game's own cadence), 30 or 60.
+static int field_rate=0,world_rate=0,battle_rate=0;
 // Which loop ran the last tick, and the tick's place inside one original
 // tick: 0 is the tick the original game would have run.
 enum Loop {no_loop,field_loop,world_loop,battle_loop};
@@ -692,7 +692,7 @@ static void __cdecl world_clock(void* cpu){
     int32_t vehicle_id=0;
     // The 3x booster can hand the limiter back during presentation. Keep
     // the ride latched through that handoff until the vehicle changes.
-    const bool ride=!fixed&&rate==60&&native_pose::fetch(world_vehicle,&vehicle_id,sizeof(vehicle_id))&&
+    const bool ride=!fixed&&world_rate==60&&native_pose::fetch(world_vehicle,&vehicle_id,sizeof(vehicle_id))&&
         vehicle_id>=16&&vehicle_id<=22;
     train::Cars cars;
     const bool smooth=ride&&world_stage==2&&sites::original[0]&&train::project&&
@@ -814,25 +814,28 @@ static bool install(){
 static bool stats=false;
 static bool lent=false;
 static void apply(){
-    const bool full=rate==60&&!lent;
+    const bool full=field_rate==60&&!lent;
     if(full!=(stage>=3)){
         reset_field_animation();
         field_dialogue::clear();
         std::fill_n(script_after,32,ScriptPose{});
     }
-    stage=full?3:0;world_stage=full?2:0;battle_stage=rate?2:0;
+    stage=full?3:0;world_stage=world_rate==60&&!lent?2:0;battle_stage=battle_rate?2:0;
 }
-static void select(int fps){
+// Each kind of scene has its own loop, and each loop looks only at its own stage.
+static void select(int in_field,int in_world,int in_battle){
     if(!test||fixed)return;
-    if(rate!=fps){rate=fps;battle::frames_per_tick=battle::most_frames();}
+    field_rate=in_field;world_rate=in_world;
+    if(battle_rate!=in_battle){battle_rate=in_battle;battle::frames_per_tick=battle::most_frames();}
     apply();
 }
+static void select(int fps){select(fps,fps,fps);}
 // The game's speed-up went on or off; true when that changed who paces fields and the world map.
 static bool lend(bool on){
     if(!test||fixed||lent==on)return false;
     lent=on;apply();
     log(on?"engine pace: the game's speed-up is on, its own limiter paces fields and the world map\n":"engine pace: the game's speed-up is off\n");
-    return rate==60;
+    return field_rate==60||world_rate==60;
 }
 static void load(){
     test=engine!=nullptr;
