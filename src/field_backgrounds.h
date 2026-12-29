@@ -23,7 +23,17 @@ static HANDLE dat=INVALID_HANDLE_VALUE,zzz=INVALID_HANDLE_VALUE;
 struct Inside{uint32_t size,offset,packed;};
 struct Archive{std::vector<Inside> files;std::vector<std::string> names;};
 static uint64_t field_fs=0;static Archive outer;static std::vector<std::string> map_names;
-static std::unordered_map<std::string,int> outer_by_name;
+// Field archives can be nested below mapdata. The old suffix scan used
+// the last matching file, so later entries replace earlier ones here too.
+static std::unordered_map<std::string,size_t> outer_by_name;
+static void index_maps(){
+    outer_by_name.clear();
+    for(size_t k=0;k<outer.names.size();++k){
+        const auto& path=outer.names[k];
+        if(path.find("\\mapdata\\")!=std::string::npos)
+            outer_by_name[path.substr(path.rfind('\\')+1)]=k;
+    }
+}
 static bool read_at(uint64_t where,void* to,size_t bytes){
     LARGE_INTEGER at;at.QuadPart=LONGLONG(where);DWORD got=0;
     return SetFilePointerEx(zzz,at,nullptr,FILE_BEGIN)&&ReadFile(zzz,to,DWORD(bytes),&got,nullptr)&&got==bytes;
@@ -120,7 +130,7 @@ static bool open_game(){
     std::vector<BYTE> fi(want[1].size),fl(want[2].size);
     if(!read_at(want[1].offset,fi.data(),fi.size())||!read_at(want[2].offset,fl.data(),fl.size())||!listing(fi,fl,outer))return false;
     field_fs=want[0].offset;
-    for(size_t k=0;k<outer.names.size();++k)outer_by_name[outer.names[k]]=int(k);
+    index_maps();
     // The fields by number: mapdata.fs holds "maplist", a name a line.
     int part[3]={-1,-1,-1};static const char* const tails[3]={"\\field\\mapdata.fs","\\field\\mapdata.fi","\\field\\mapdata.fl"};
     for(size_t k=0;k<outer.names.size();++k)for(int j=0;j<3;++j)if(ends(outer.names[k],tails[j]))part[j]=int(k);
@@ -141,15 +151,17 @@ static bool open_game(){
 }
 // The picture of a field: 24 palettes of 256 colours, then 256 rows of 1664 palette entries (13 stretches of 128).
 static bool read_mim(const std::string& name,std::vector<BYTE>& mim){
-    int part[3]={-1,-1,-1};static const char* const kinds[3]={".fs",".fi",".fl"};
-    for(size_t k=0;k<outer.names.size();++k){
-        const std::string& n=outer.names[k];if(n.find("\\mapdata\\")==std::string::npos)continue;
-        for(int j=0;j<3;++j)if(ends(n,("\\"+name+kinds[j]).c_str()))part[j]=int(k);
+    size_t part[3];static const char* const kinds[3]={".fs",".fi",".fl"};
+    for(int j=0;j<3;++j){
+        const auto found=outer_by_name.find(name+kinds[j]);
+        if(found==outer_by_name.end())return false;
+        part[j]=found->second;
     }
-    if(part[0]<0||part[1]<0||part[2]<0)return false;
     std::vector<BYTE> fs,fi,fl;Archive inner;
     if(!unpack(outer.files[part[0]],field_fs,nullptr,fs)||!unpack(outer.files[part[1]],field_fs,nullptr,fi)||!unpack(outer.files[part[2]],field_fs,nullptr,fl)||!listing(fi,fl,inner))return false;
-    for(size_t k=0;k<inner.names.size();++k)if(ends(inner.names[k],(name+".mim").c_str()))return unpack(inner.files[k],0,&fs,mim)&&mim.size()==438272;
+    const std::string suffix=name+".mim";
+    for(size_t k=0;k<inner.names.size();++k)if(ends(inner.names[k],suffix.c_str()))
+        return inner.files[k].size==438272&&unpack(inner.files[k],0,&fs,mim);
     return false;
 }
 static void open(){
@@ -178,7 +190,29 @@ struct Group{int page,eight;std::vector<int> members;bool used[HP*HP];int tiles;
 struct Sharp{GLuint detail=0,base=0,texture=0;GLint source=0;unsigned stamp=0,seen=0;bool levels=false,built=false;};
 struct Known{int field=-1;unsigned stamp=0;int group=-1,picture=-1;};
 static bool active=false;       // the game is showing a field (not a battle, the world map or a menu over them)
-static int field_now=-2;static const Field* field=nullptr;static std::vector<BYTE> mim;static std::vector<Group> groups;
+static int field_now=-2;static const Field* field=nullptr;static std::vector<Group> groups;
+// Keep the current picture and three recent rooms (1.67 MiB total).
+// Never cache live palette colours, replacement textures or GPU handles.
+struct MapImage {std::string name;std::vector<BYTE> bytes;};
+static std::array<MapImage,4> recent;
+static const auto& mim=recent.front().bytes;
+static FILETIME archive_time{};
+static bool select_mim(const std::string& name){
+    if(name.empty())return false;
+    FILETIME modified{};
+    if(!GetFileTime(zzz,nullptr,nullptr,&modified)||CompareFileTime(&archive_time,&modified)){
+        recent={};archive_time=modified;
+    }
+    auto it=std::find_if(recent.begin(),recent.end(),[&](const MapImage& page){return page.name==name;});
+    if(it==recent.end()){
+        it=recent.end()-1;
+        it->name.clear();
+        if(!read_mim(name,it->bytes))return false;
+        it->name=name;
+    }
+    std::rotate(recent.begin(),it,it+1);
+    return true;
+}
 static std::unordered_map<GLint,Known> known;static std::unordered_map<GLint,Sharp> sharps;
 static std::unordered_map<GLint,unsigned> stamps;static unsigned frame_number=0,built_this_frame=0,passes=0,made=0;
 static std::vector<GLint> wanted;
@@ -191,13 +225,17 @@ static void drop(){
 }
 // The pack is about to change on disk (a newer one was downloaded): let go of it, to be opened again.
 static void release(){
-    drop();field=nullptr;field_now=-2;groups.clear();fields.clear();pictures.clear();slots.clear();
+    drop();field=nullptr;field_now=-2;groups.clear();recent={};fields.clear();pictures.clear();slots.clear();
     if(dat!=INVALID_HANDLE_VALUE){CloseHandle(dat);dat=INVALID_HANDLE_VALUE;}
     state=-1;
 }
 static GLuint program=0,smooth_program=0,difference=0;static bool program_tried=false;
 static void canvas_lost();
-static void context_lost(){canvas_lost();sharps.clear();known.clear();wanted.clear();stamps.clear();program=smooth_program=difference=0;program_tried=false;}
+static void context_lost(){
+    canvas_lost();sharps.clear();known.clear();wanted.clear();stamps.clear();
+    field=nullptr;field_now=-2;groups.clear();recent={};active=false;
+    program=smooth_program=difference=0;program_tried=false;
+}
 static inline unsigned entry_of(const Group& g,int u,int v){
     const BYTE* row=mim.data()+12288+size_t(v)*1664+size_t(g.page)*128;
     if(g.eight)return row[u];
@@ -211,7 +249,7 @@ static void enter(int id){
     while(lo<hi){const size_t mid=(lo+hi)/2;if(strncmp(fields[mid].name,name.c_str(),12)<0)lo=mid+1;else hi=mid;}
     if(lo>=fields.size()||strncmp(fields[lo].name,name.c_str(),12))return;
     const double began=hd_now();
-    if(!read_mim(name,mim)){char line[96];snprintf(line,sizeof(line),"backgrounds: the picture of %s could not be read\n",name.c_str());log(line);return;}
+    if(!select_mim(name)){char line[96];snprintf(line,sizeof(line),"backgrounds: the picture of %s could not be read\n",name.c_str());log(line);return;}
     field=&fields[lo];
     for(uint32_t p=field->first;p<field->first+field->count;++p){
         const Picture& picture=pictures[p];Group* group=nullptr;
@@ -273,24 +311,50 @@ static void identify(Known& k,const BYTE* page){
 static bool tiles_of(const Known& k,std::vector<BYTE>& out,std::vector<BYTE>& small){
     const Group& g=groups[k.group];const int side=HT*HS;
     out.assign(size_t(HD)*HD*4,0);small.assign(256*256*4,0);
-    static std::vector<BYTE> tile(HTILE);
+    // Pack order follows occupied tiles, including across unused squares.
+    // Select the palette fallback first so only adjacent file offsets share a read.
+    struct Tile {uint32_t data;int place;};
+    Tile tiles[HP*HP];int count=0;
     for(int i=0;i<HP*HP;++i){
         uint32_t data=slots[size_t(k.picture)*256+i];
         for(size_t m=0;m<g.members.size()&&data==0xFFFFFFFFu;++m)data=slots[size_t(g.members[m])*256+i];
-        if(data==0xFFFFFFFFu)continue;
-        LARGE_INTEGER where;where.QuadPart=LONGLONG(data)*LONGLONG(HTILE);DWORD got=0;
-        if(!SetFilePointerEx(dat,where,nullptr,FILE_BEGIN)||!ReadFile(dat,tile.data(),DWORD(HTILE),&got,nullptr)||got!=DWORD(HTILE))return false;
-        const BYTE* block=tile.data();
+        if(data!=0xFFFFFFFFu)tiles[count++]={data,i};
+    }
+    // One page bounds the scratch space, even for a fully contiguous pack.
+    static std::vector<BYTE> run(HP*HP*HTILE);
+    int first=0,end=0;
+    for(int t=0;t<count;++t){
+        if(t==end){
+            first=t;++end;
+            while(end<count&&tiles[end].data==tiles[end-1].data+1)++end;
+            LARGE_INTEGER where;where.QuadPart=LONGLONG(tiles[first].data)*LONGLONG(HTILE);
+            const DWORD bytes=DWORD((end-first)*HTILE);DWORD got=0;
+            if(!SetFilePointerEx(dat,where,nullptr,FILE_BEGIN)||!ReadFile(dat,run.data(),bytes,&got,nullptr)||got!=bytes)return false;
+        }
+        const int i=tiles[t].place;
+        const BYTE* block=run.data()+(t-first)*HTILE;
         BYTE* corner=out.data()+(size_t(i/HP)*side*HD+size_t(i%HP)*side)*4;
         for(int by=0;by<HB;++by)for(int bx=0;bx<HB;++bx,block+=10){
-            int colour[4][3];
-            for(int c=0;c<3;++c){const int a=block[c],b=block[3+c];colour[0][c]=a;colour[1][c]=b;colour[2][c]=(2*a+b+1)/3;colour[3][c]=(a+2*b+1)/3;}
-            uint32_t bits=block[6]|(uint32_t(block[7])<<8)|(uint32_t(block[8])<<16)|(uint32_t(block[9])<<24);
-            int sum[3]={0,0,0};
-            for(int y=0;y<4;++y){BYTE* o=corner+(size_t(by*4+y)*HD+bx*4)*4;
-                for(int x=0;x<4;++x,o+=4,bits>>=2){const int* c=colour[bits&3];o[0]=BYTE(c[2]);o[1]=BYTE(c[1]);o[2]=BYTE(c[0]);o[3]=255;sum[0]+=c[2];sum[1]+=c[1];sum[2]+=c[0];}}
+            // Pack the four BGRA colours once. The blue and red sums fit
+            // in separate 16-bit lanes (16 * 255 + 8), so no carry crosses.
+            uint32_t colour[4]={255,255,255,255};
+            for(int c=0;c<3;++c){
+                const unsigned a=block[c],b=block[3+c];
+                colour[0]=colour[0]*256+a;colour[1]=colour[1]*256+b;
+                colour[2]=colour[2]*256+(2*a+b+1)/3;colour[3]=colour[3]*256+(a+2*b+1)/3;
+            }
+            unsigned rb=0x00080008u,green=0x00000800u;
+            for(int y=0;y<4;++y){
+                uint32_t row[4];unsigned bits=block[6+y];
+                for(int x=0;x<4;++x,bits>>=2){
+                    const uint32_t v=row[x]=colour[bits&3];
+                    rb+=v&0x00ff00ffu;green+=v&0x0000ff00u;
+                }
+                memcpy(corner+(size_t(by*4+y)*HD+bx*4)*4,row,sizeof(row));
+            }
             BYTE* m=small.data()+(size_t((i/HP)*HT+by)*256+(i%HP)*HT+bx)*4;
-            m[0]=BYTE((sum[0]+8)/16);m[1]=BYTE((sum[1]+8)/16);m[2]=BYTE((sum[2]+8)/16);m[3]=255;
+            const uint32_t mean=0xff000000u|((rb>>4)&0x00ff00ffu)|((green>>4)&0x0000ff00u);
+            memcpy(m,&mean,4);
         }
     }
     return true;

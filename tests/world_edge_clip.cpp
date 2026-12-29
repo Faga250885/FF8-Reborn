@@ -4,6 +4,79 @@
 using namespace geo;
 static constexpr int sw=1280,sh=960;
 
+#ifdef GEO_NATIVE_CAPTURE
+static void terrain_batches(){
+    namespace mem=native_pose;
+    // Exhaust both signed axes, including the exact interval limits. Offset
+    // the first record and use an odd count to exercise unaligned pairs and
+    // the scalar tail. Every word except the two clip bits must survive.
+    constexpr int count=65537;
+    std::vector<int16_t> source(4*count+2,-1);
+    for(int i=0;i<count;++i){
+        auto p=source.data()+1+4*i;
+        p[0]=int16_t(i-32768);p[1]=int16_t(32767-i);
+        p[2]=int16_t(i*7);p[3]=int16_t(0x8204);
+    }
+    for(int guard:{0,399,640}){
+        const int margin=guard==640?8832:720;
+        auto expected=source,actual=source;
+        for(int i=0;i<count;++i){
+            auto p=expected.data()+1+4*i;
+            p[3]=mem::terrain_visibility(p[3],p[0],p[1],margin,guard);
+        }
+        mem::widen_terrain(actual.data()+1,count,margin,guard);
+        demand(expected==actual,"packed terrain visibility differs from scalar");
+    }
+    // All possible flag words, in both positions of a pair. Both axes are
+    // eligible, but a rejected point must keep its original bits.
+    for(int offset:{0,1}){
+        auto actual=source,expected=source;
+        for(int i=0;i<count;++i){
+            auto a=actual.data()+1+4*i,b=expected.data()+1+4*i;
+            a[0]=b[0]=-1;a[1]=b[1]=1792;
+            a[3]=int16_t(i+offset);
+            b[3]=mem::terrain_visibility(a[3],a[0],a[1],720,399);
+        }
+        mem::widen_terrain(actual.data()+1,count,720,399);
+        demand(expected==actual,"terrain clip flags changed on an ineligible point");
+    }
+    // Project across a guest-page boundary, then redirect the second page
+    // in the same frame. The old allocation and read-only pages must be safe.
+    std::vector<uint32_t> pages(0x3000);
+    auto storage=static_cast<BYTE*>(VirtualAlloc(nullptr,5*4096,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
+    demand(storage!=nullptr,"test pages");
+    DWORD old;
+    demand(VirtualProtect(storage+4*4096,4096,PAGE_READONLY,&old),"protect test page");
+    mem::guest_page_table=mem::terrain_page_table=pages.data();
+    mem::world_original=[](void*){};
+    width=1920;height=1080;enabled=window_wide=display_settings.wide=true;
+    uint32_t cpu[16]{};cpu[0x2c/4]=0x10000;
+    pages[0x10]=uint32_t(uintptr_t(storage));
+    for(const auto& layout:engine_layouts){
+        engine_layout=&layout;++memory_frame;mem::guest_pages_begin_frame();
+        const uint32_t start=layout.terrain_points,block=start>>12;
+        pages[block]=uint32_t(uintptr_t(storage+4096));
+        const uint32_t n=(4096-(start&4095))/8+3;
+        memcpy(storage+4,&n,4);
+        for(int page:{2,3,4}){
+            pages[block+1]=uint32_t(uintptr_t(storage+page*4096));
+            auto previous=reinterpret_cast<int16_t*>(storage+2*4096);
+            auto next=reinterpret_cast<int16_t*>(storage+3*4096);
+            for(auto p:{previous,next})for(int i=0;i<4;++i){
+                p[4*i]=-1;p[4*i+1]=-1;p[4*i+3]=i==1?0x104:4;
+            }
+            mem::world_projected(cpu);
+            demand(previous[3]==(page==2?7:4)&&next[3]==(page==3?7:4),"terrain page remap");
+            for(auto p:{previous,next})
+                demand(p[7]==0x104&&p[11]==p[3]&&p[15]==4,"terrain flags or tail damaged");
+        }
+    }
+    engine_layout=&engine_layouts[0];mem::world_original=nullptr;
+    mem::guest_page_table=mem::terrain_page_table=nullptr;
+    VirtualFree(storage,0,MEM_RELEASE);
+    ++memory_frame;mem::guest_pages_begin_frame();
+}
+#endif
 static Frame world_scene(int width){
     Frame f;f.mode=2;f.w=width;f.h=1080;
     f.targets[7].w=sw;f.targets[7].h=sh;
@@ -71,6 +144,9 @@ static void check(int width,GLuint framebuffer){
     demand(inset.world_map_draw(op)&&applied(inset)[2]<sw-1,"inset map clip expanded");
 }
 int main()try{
+#ifdef GEO_NATIVE_CAPTURE
+    terrain_batches();
+#endif
     HWND window=CreateWindowA("STATIC","World clip",WS_POPUP,0,0,sw,sh,nullptr,nullptr,GetModuleHandleA(nullptr),nullptr);
     HDC drawable=GetDC(window);
     PIXELFORMATDESCRIPTOR format{sizeof(format),1,PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,PFD_TYPE_RGBA,32};
