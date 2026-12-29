@@ -83,9 +83,10 @@ struct ActorClip : FieldActor {
 };
 struct HalfStep {FieldActor owner;int16_t full,written;};
 static HalfStep steps[32];static bool steps_halved=false;
+enum class StepPass { insert, pause, restore };
 // On the inserted tick a step of 5 takes its remaining 3. On the next
 // native tick, restore 5 only if the game still holds our exact last write.
-static void finish_steps(bool inserted){
+static void finish_steps(StepPass pass){
     if(!steps_halved)return;
     uint32_t list=0;const unsigned count=entity_count(list);
     uint16_t id;
@@ -99,13 +100,18 @@ static void finish_steps(bool inserted){
         if(!step||*step!=s.written){s.full=0;continue;}
         // Never leave a temporary half as the next script's starting rate.
         // A one-frame pose needs the whole step immediately.
-        if(!inserted||!clip.read_clip()||clip.length<=16){*step=s.full;s.full=0;}
-        else if(s.full&1)*step=s.written=int16_t(s.full-s.full/2);
+        if(pass==StepPass::restore||!clip.read_clip()||clip.length<=16){*step=s.full;s.full=0;}
+        else{
+            // Give the full rate back before the loader can recycle this
+            // actor. A paused room can still finish the same signed pair.
+            const auto next=pass==StepPass::pause?s.full:int16_t(s.full-s.full/2);
+            if(next!=s.written)*step=s.written=next;
+        }
     }
-    if(inserted)for(unsigned i=count;i<32;++i)steps[i].full=0;
-    steps_halved=inserted;
+    steps_halved=pass!=StepPass::restore;
+    if(steps_halved)for(unsigned i=count;i<32;++i)steps[i].full=0;
 }
-static void restore_steps(){finish_steps(false);}
+static void restore_steps(){finish_steps(StepPass::restore);}
 // Keep the original scale-based correction on JP, whose field routines differ.
 static int16_t scale_full=0,scale_seen=0;static bool scale_halved=false;
 static void restore_scale(){
@@ -157,6 +163,16 @@ struct ScriptPose : ActorClip {
     uint16_t position;
 };
 static ScriptPose script_before[32],script_after[32];
+// An in-process reload can reuse even the field ID and actor addresses.
+// At that point the guest belongs to the new session. Do not write to it.
+static void discard_field_steps(){
+    steps_halved=scale_halved=false;
+    std::fill_n(script_after,32,ScriptPose{});
+}
+static uint32_t entity_frame=0;
+static bool clock_restarted(uint32_t before,uint32_t now){
+    return now-before>INT32_MAX; // unsigned subtraction allows normal wrap
+}
 static void script_positions(bool after){
     ScriptPose* into=after?script_after:script_before;
     std::fill_n(into,32,ScriptPose{});
@@ -191,6 +207,12 @@ static void jp_script_pass(void* cpu){
     }
 }
 static void __cdecl entities(void* cpu){
+    // The new field can reach scripts before its first presentation.
+    uint32_t frame;
+    if((stage>=3||steps_halved||scale_halved)&&native_pose::fetch(field_frames,&frame,4)){
+        if((steps_halved||scale_halved)&&clock_restarted(entity_frame,frame))discard_field_steps();
+        entity_frame=frame;
+    }
     if(efigs()&&(!active()||retro_panel::is_open()))field_dialogue::clear();
     if(active()){
         odd=!odd;
@@ -198,7 +220,7 @@ static void __cdecl entities(void* cpu){
             ++skipped;
             if(stage>=3){
                 if(efigs())field_dialogue::skipped_tick();
-                finish_steps(true);
+                finish_steps(StepPass::insert);
             }
             guest_return(cpu);return;
         }
@@ -818,7 +840,11 @@ static void load(){
 }
 static void observe_field_tick(int mode,uint32_t frames){
     // The field loop is the only writer of this counter.
+    const bool was_field=field;
+    // If entities already ran on the new clock, their steps are current.
+    if(clock_restarted(swap_frames,frames)&&clock_restarted(entity_frame,frames))discard_field_steps();
     field=stage>=1&&mode==1&&frames!=swap_frames;swap_frames=frames;
+    if(was_field&&!field)finish_steps(StepPass::pause);
     if(!field){field_dialogue::clear();reset_field_animation();}
 }
 static void tick(int mode,double time){
@@ -843,7 +869,7 @@ static void tick(int mode,double time){
     if(stats){static int last=-99;static uint32_t last_main=0;const uint32_t* h=(const uint32_t*)(state+0xb4c);
         if(mode!=last||h[2]!=last_main){last=mode;last_main=h[2];char line[160];snprintf(line,sizeof(line),"engine handlers mode %d: %x %x %x %x %x %x %x\n",mode,h[0],h[1],h[2],h[3],h[4],h[5],h[6]);log(line);}}
     double& interval=*(double*)(state+0xbe8);
-    uint32_t frames=0;native_pose::fetch(field_frames,&frames,4);
+    uint32_t frames=swap_frames;native_pose::fetch(field_frames,&frames,4);
     observe_field_tick(mode,frames);
     if(interval!=written){
         base=interval;
