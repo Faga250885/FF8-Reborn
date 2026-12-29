@@ -1,6 +1,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <memory_resource>
 #include <windows.h>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <shellapi.h>
 #include <commctrl.h>
 #include <xinput.h>
