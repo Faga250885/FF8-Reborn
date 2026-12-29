@@ -712,6 +712,7 @@ static void __cdecl world_clock(void* cpu){
     world_clock_original(cpu);
 }
 template<int N> static void __cdecl battle_clock(void* cpu){if(battle_stage==1){guest_return(cpu);return;}battle_clock_original[N](cpu);}
+#include "battle_cheats.h"
 static bool install(){
     const Site jp_player{0x295d40,0x29c400,player,&player_original};
     const EditionSite sites[]={
@@ -775,6 +776,14 @@ static bool install(){
         field_steering::installed=matches(field_steering::site)&&redirect(field_steering::site);
         if(!field_contact::installed)log("field motion: contact sampling unavailable\n");
         if(!field_steering::installed)log("field motion: native steering only\n");
+        // Each cheat needs only its own call; one that is not where it is expected stays off.
+        const auto cheat=[&](retro_panel::Row id,const Site& site,const char* failure){
+            const bool ready=matches(site)&&redirect(site);
+            retro_panel::cheat_ready[id-retro_panel::Draw100]=ready;
+            if(!ready)log(failure);
+        };
+        cheat(retro_panel::Draw100,battle_cheats::draw_site,"cheats: Draw up to 100 unavailable\n");
+        cheat(retro_panel::GfAp,battle_cheats::ap_site,"cheats: GF AP multiplier unavailable\n");
     }else if(!redirect(jp_player))return false;
     native_pose::stage_observer=battle::stage_seen;
     // Every call of the engine's mesh routine except the stage's own, which

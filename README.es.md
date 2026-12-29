@@ -216,7 +216,7 @@ Probado en Windows en pantalla ancha con los límites de Squall, Zell, Irvine, R
 - **FPS automáticos en Windows.** En **Pantalla → Velocidad de cuadros** puedes elegir Auto, Original, 30, 60, 90 y 120 FPS. El objetivo de 120 FPS es experimental tanto en Auto como en modo manual.
 - **Zoom y giros de cámara en batalla.** Windows 1.4.22 interpola la geometría 3D con la profundidad de cámara para evitar el estiramiento por perspectiva en los cuadros generados. Se conservan las poses originales y la posición del HUD.
 - **Soporte completo de idiomas.** Windows **v1.4.14** y Steam Deck **v1.4.0-deck.20** traducen las tres secciones del menú, los filtros, las confirmaciones y los avisos en pantalla. En Windows probamos F8 en los seis idiomas y comprobamos que el cambio entre panorámico y 4:3 se aplica en vivo en el mapamundi. [Ver la galería de idiomas](docs/GALERIA.md#menu-languages)
-- **Menú clásico.** Las tres secciones están arriba y la activa permanece resaltada. Pulsa arriba desde la primera opción para llevar la manito a las secciones, elige con izquierda o derecha y abre con A o Intro. Al recorrer las opciones, L1 y R1 cambian de sección inmediatamente. La ayuda muestra iconos de la cruceta y los botones.
+- **Menú clásico.** Las secciones están arriba y la activa permanece resaltada. Pulsa arriba desde la primera opción para llevar la manito a las secciones, elige con izquierda o derecha y abre con A o Intro. Al recorrer las opciones, L1 y R1 cambian de sección inmediatamente. La ayuda muestra iconos de la cruceta y los botones.
 - **Resolución automática del filtro.** Cada perfil elige la resolución de su señal según la ventana del juego. Izquierda o derecha la ajustan de 5 en 5 líneas. Intro o A vuelve a Auto. Los nueve controles de porcentaje se ajustan de 10 en 10.
 - **Difuminado lateral.** Se corrigió la línea oscura que aparecía entre el margen izquierdo y el escenario prerenderizado a 1280×800. El difuminado ahora se alinea con el borde que dibuja el juego.
 - **Actualizaciones desde Windows y Steam Deck.** Al iniciar el juego, FF8 Reborn consulta una vez el canal de su plataforma. Cuando hay una versión nueva, aparece un aviso azul arriba a la izquierda y suena el canto breve de un Chocobo. Suena una vez por versión en cada sesión de juego. El aviso permanece diez segundos y se desvanece en dos. Abre el menú con **F8** o **Select + Start** para ver la versión instalada y la disponible. Elige **Download update** cuando quieras instalarla.
@@ -307,6 +307,8 @@ FF8 Reborn aún no tiene una CPU o GPU mínima medida para 60 FPS. Con el motor 
 | Blurred sidebars | Disponible en todos los escenarios prerenderizados en pantalla ancha. Rellena los márgenes con colores de la escena, incluidos los personajes cerca de los bordes. Deling se muestra como ejemplo. |
 | Full-screen map | Alterna entre el mapa **Original** y el atlas ilustrado **Reborn**. El mapa completo queda centrado y conserva sus proporciones. |
 | Screen filter | Permite elegir un perfil y ajustar resolución, pixelado, líneas de barrido, máscara RGB, resplandor, tramado PS1, suavizado de bordes y desenfoque de movimiento. Los controles disponibles dependen del tipo de filtro. |
+| Cheats: Draw up to 100 (Trucos: Extraer hasta 100) | **Desactivado** por defecto. Si la extracción para guardar sale bien, el personaje recibe esa magia hasta llegar a 100. No cambian los fallos, lanzar la magia al momento ni extraer GF. |
+| Cheats: More AP for GFs (Trucos: Más PH para los GF) | **Desactivado** por defecto. Multiplica por **2** o por **4** los PH que ganan los GF en batalla. La EXP no cambia. Ninguno de los dos trucos está disponible en la edición japonesa. Ambos se basan en el código de [dafepro](https://github.com/dafepro). |
 
 ## Filtros gráficos
 
@@ -369,7 +371,7 @@ En **Screen filter → Motion blur**, usa izquierda o derecha para ajustar la in
 
 ## Menú y atajos
 
-Abre el menú con **F8** o **Select + Start**. **Display** reúne las opciones de pantalla del juego, **Screen filter** los perfiles de imagen y **Menu settings** el tamaño del menú del mod. Ajusta **Menu size** del 70 % al 150 % en pasos de 10. Pulsa Intro o A sobre esa fila para volver al 100 %. El tamaño cambia en vivo y se guarda por separado de los perfiles de filtro.
+Abre el menú con **F8** o **Select + Start**. **Display** reúne las opciones de pantalla del juego, **Screen filter** los perfiles de imagen y **Menu settings** el tamaño del menú del mod. **Cheats** (Trucos) guarda ayudas opcionales que cambian la dificultad, todas apagadas por defecto. Ajusta **Menu size** del 70 % al 150 % en pasos de 10. Pulsa Intro o A sobre esa fila para volver al 100 %. El tamaño cambia en vivo y se guarda por separado de los perfiles de filtro.
 
 Dentro del juego, la manito de 16 × 16 píxeles de FFVI señala la opción activa. El instalador usa el puntero del escritorio y resalta el botón que tiene el foco. El aviso de actualización reproduce una sola llamada de Chocobo de FFVII que dura 0,72 segundos. [Hoja de sprites de FFVI](https://www.spriters-resource.com/snes/ff6/asset/54693/) · [Grabación del Chocobo de FFVII](https://ffc.rpgclassics.com/low/species/chocobo.shtml).
 

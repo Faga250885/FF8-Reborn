@@ -22,7 +22,7 @@ int main(){
     };
     auto go=[&](Row id){
         assert(!choosing_section);
-        for(int i=0;i<3;++i){
+        for(int i=0;i<int(std::size(sections));++i){
             const auto order=order_for(section_view());
             if(std::find(order.begin(),order.end(),id)!=order.end())break;
             key(VK_TAB);key(VK_RETURN);
@@ -114,15 +114,38 @@ int main(){
     key(VK_DOWN);assert(selected()==InstalledVersion);
     key(VK_DOWN);assert(selected()==Aspect);
     pad_input(pad,0,XINPUT_GAMEPAD_LEFT_SHOULDER,++tick,path,s);
-    assert(!choosing_section&&section_view()==Section::MenuSettings&&selected()==MenuSize);
+    assert(!choosing_section&&section_view()==Section::Cheats&&selected()==Draw100);
     pad_input(pad,0,XINPUT_GAMEPAD_LEFT_SHOULDER,tick+500,path,s);
-    assert(!choosing_section&&section_view()==Section::MenuSettings&&selected()==MenuSize);
+    assert(!choosing_section&&section_view()==Section::Cheats&&selected()==Draw100);
     tick+=500;tap(0);
     tap(XINPUT_GAMEPAD_LEFT_SHOULDER|XINPUT_GAMEPAD_RIGHT_SHOULDER);
-    assert(!choosing_section&&section_view()==Section::MenuSettings);
+    assert(!choosing_section&&section_view()==Section::Cheats);
+    // Both cheats start off, stay off where the engine cannot run them and are saved on their own.
+    {
+        const bool was_ready=display_settings.engine_ready;const auto* layout=engine_layout;
+        assert(!display_settings.draw_100&&display_settings.ap_multiplier==1);
+        for(int blocked=0;blocked<3;++blocked){
+            display_settings.engine_ready=blocked!=0;engine_layout=&engine_layouts[blocked==1];
+            cheat_ready[0]=cheat_ready[1]=blocked!=2;
+            go(Draw100);key(VK_RIGHT);tap(XINPUT_GAMEPAD_A);key(VK_RIGHT);go(GfAp);key(VK_RIGHT);
+            assert(!display_settings.draw_100&&display_settings.ap_multiplier==1);
+        }
+        assert(read_int(L"Cheats",L"Draw100")==-1&&read_int(L"Cheats",L"GFAP")==-1);
+        display_settings.engine_ready=true;engine_layout=&engine_layouts[0];cheat_ready[0]=cheat_ready[1]=true;
+        go(Draw100);tap(XINPUT_GAMEPAD_A);
+        assert(display_settings.draw_100&&read_int(L"Cheats",L"Draw100")==1&&read_int(L"Cheats",L"GFAP")==-1);
+        go(GfAp);
+        for(int expected:{2,4,1}){key(VK_RIGHT);assert(display_settings.ap_multiplier==expected&&read_int(L"Cheats",L"GFAP")==expected);}
+        for(int expected:{4,2}){key(VK_LEFT);assert(display_settings.ap_multiplier==expected);}
+        display_settings.draw_100=false;display_settings.ap_multiplier=1;read();
+        assert(display_settings.draw_100&&display_settings.ap_multiplier==2);
+        assert(number(path,L"Cheats",L"GFAP",3)&&number(path,L"Cheats",L"Draw100",7));read();
+        assert(!display_settings.draw_100&&display_settings.ap_multiplier==1&&!dirty);
+        display_settings.engine_ready=was_ready;engine_layout=layout;
+    }
     tap(XINPUT_GAMEPAD_RIGHT_SHOULDER);assert(!choosing_section&&section_view()==Section::Display&&selected()==Aspect);
     key(VK_UP);assert(choosing_section&&pending_section==Section::Display);
-    key(VK_LEFT);assert(pending_section==Section::MenuSettings);
+    key(VK_LEFT);assert(pending_section==Section::Cheats);
     tap(XINPUT_GAMEPAD_DPAD_RIGHT);assert(pending_section==Section::Display);
     key(VK_TAB);assert(pending_section==Section::ScreenFilter);
     assert(display_settings.wide==initial_wide&&selected()==Aspect&&!dirty);

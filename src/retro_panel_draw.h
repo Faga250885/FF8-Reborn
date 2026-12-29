@@ -10,13 +10,28 @@ constexpr int display_width=256,filter_width=256,side_width=126;
 constexpr int main_y=26,first_y=32,filter_row=17,display_row=17;
 constexpr int left=24,output_height=15,footer_height=40;
 constexpr int section_height=22,keys_height=112,menu_gap=4;
-static constexpr const wchar_t* section_names[]={L"Display",L"Screen filter",L"Menu settings"};
+static constexpr const wchar_t* section_names[]={L"Display",L"Screen filter",L"Menu settings",L"Cheats"};
 static int main_width(retro_panel::Section page){
     return page==retro_panel::Section::ScreenFilter?filter_width:display_width;
 }
 static int design_width(retro_panel::Section page){return main_width(page)+menu_gap+side_width;}
+// Each tab takes the width of its title and an equal share of the rest.
+struct Tab {int x,w;};
+static Tab tab_box(retro_panel::Section page,int section){
+    const int count=retro_panel::section_count();
+    int spare=design_width(page)-(count-1)*menu_gap;
+    for(int i=0;i<count;++i)spare-=text_width(menu_locale::text(section_names[i]));
+    int x=0;
+    for(int i=0;;++i){
+        const int w=text_width(menu_locale::text(section_names[i]))+spare/count+(i<spare%count);
+        if(i==section)return {x,w};
+        x+=w+menu_gap;
+    }
+}
 static int row_top(int id,bool restore_visible){
     using namespace retro_panel;
+    const auto t=std::find(std::begin(cheat_order),std::end(cheat_order),id);
+    if(t!=std::end(cheat_order))return first_y+int(t-cheat_order)*display_row;
     const auto m=std::find(std::begin(menu_order),std::end(menu_order),id);
     if(m!=std::end(menu_order))return first_y+int(m-menu_order)*display_row;
     const auto d=std::find(std::begin(display_order),std::end(display_order),id);
@@ -29,6 +44,7 @@ constexpr int tuning_top=first_y+filter_row;
 static int footer_top(retro_panel::Section page,bool restore_visible){
     using namespace retro_panel;
     if(page==Section::MenuSettings)return first_y+int(std::size(menu_order))*display_row+5;
+    if(page==Section::Cheats)return first_y+int(std::size(cheat_order))*display_row+5;
     return page==Section::Display?row_top(InstalledVersion,false)+display_row+5:
                                   row_top(SaveCustom,restore_visible)+filter_row+5;
 }
@@ -314,6 +330,17 @@ static void draw_menu_settings(Canvas& c,int selected){
     bind(PreviousFilterShortcut,display_settings.previous_filter_shortcut);
     bind(NextFilterShortcut,display_settings.next_filter_shortcut);
 }
+static void draw_cheats(Canvas& c,int selected){
+    using namespace retro_panel;
+    for(Row id:cheat_order){
+        const bool ready=cheat_available(id);
+        const int ap=display_settings.ap_multiplier;
+        const wchar_t* value=!ready?L"—":id==Draw100?menu_locale::text(display_settings.draw_100?L"On":L"Off"):
+            ap==4?L"×4":ap==2?L"×2":menu_locale::text(L"Off");
+        row_label(c,id,selected,row_top(id,false),display_row,menu_locale::text(id==Draw100?L"Draw up to 100":L"More AP for GFs"),
+                  value,display_width-9,ready?ink:muted,ready?ink:muted);
+    }
+}
 static void draw_shortcut_capture(Canvas& c,int mw){
     using namespace retro_panel;
     const int right=mw-10;
@@ -359,6 +386,8 @@ static std::wstring help(int selected,const RetroSettings& s,retro_panel::Update
     if(selected==Backgrounds)return menu_locale::text(L"Sharper pre-rendered backgrounds. They come with the HD textures download.");
     if(selected==SmoothFieldAnimations)return menu_locale::text(field_animations_available()?
         L"Smooth movement and analog steering at 60 FPS and normal speed.":L"Unavailable in this version of the game.");
+    if(selected==Draw100||selected==GfAp)return menu_locale::text(!cheat_available(selected)?L"Unavailable in this version of the game.":
+        selected==Draw100?L"A successful Draw stocks that spell up to 100.":L"GFs earn 2 or 4 times the AP after each battle.");
     if(selected==ModUpdate){
         wchar_t detail[96]{};
         if(update_detail)update_detail(detail,std::size(detail));
@@ -422,12 +451,12 @@ static void render(Canvas& c,const RetroSettings& s,int selected,bool bypass,boo
     const int footer=record||update_prompt?first_y+41+2*display_row+menu_gap+5:confirm_close?first_y+3*display_row+5:
         std::min(footer_top(page,can_restore(s)),int(std::lround(c.height/c.scale))-footer_height-2);
     c.window(0,main_y,mw,footer-main_y-menu_gap,false,false);
-    const int tab_width=(design_width(page)-2*menu_gap)/3;
-    for(int section=0;section<int(std::size(section_names));++section){
-        const int x=section*(tab_width+menu_gap);
+    for(int section=0;section<section_count();++section){
+        const auto [x,tab_width]=tab_box(page,section);
         c.window(x,0,tab_width,section_height,section==int(page),false);
         const wchar_t* title=menu_locale::text(section_names[section]);
-        const int text_x=x+(tab_width-text_width(title))/2;
+        // The hand needs its own room to the left of the title.
+        const int text_x=x+std::max(choose&&section==int(pending_section)?21:0,(tab_width-text_width(title))/2);
         c.label(title,text_x,0,x+tab_width,section_height,0,ink);
         if(choose&&section==int(pending_section))c.cursor(x+4,3);
     }
@@ -450,6 +479,7 @@ static void render(Canvas& c,const RetroSettings& s,int selected,bool bypass,boo
     else{
         if(filter)draw_filter(c,s,selected,w,h,footer);
         else if(page==Section::MenuSettings)draw_menu_settings(c,selected);
+        else if(page==Section::Cheats)draw_cheats(c,selected);
         else draw_display(c,selected,update,meter,available,footer);
         hint=choose?menu_locale::format(L"Enter / A opens {}. Esc / B goes back.",
                                         menu_locale::text(section_names[int(pending_section)])):
@@ -529,7 +559,8 @@ static bool draw(const RetroSettings& settings,int selected,GLuint target,int w,
                                     settings.scanlines,settings.mask,settings.glow,settings.dither,settings.edge_softness,settings.ps1_raster,retro_panel::active_profile,retro_panel::dirty,settings.phosphors,display_settings.fps_setting,display_settings.atlas,display_settings.wide,display_settings.field_sides,retro_panel::custom_exists,retro_panel::custom_base,settings.tv_screen,settings.phosphor_strength,settings.phosphor_sharpness,display_settings.fps_counter,update,
                                     settings.motion_blur,w,h,settings.auto_lines,int(page),settings.tv_enabled,display_settings.menu_scale,retro_panel::confirm_close,int(retro_panel::close_choice),retro_panel::choosing_section,int(retro_panel::pending_section),
                                     int(display_settings.menu_shortcut),int(display_settings.previous_filter_shortcut),int(display_settings.next_filter_shortcut),retro_panel::recording_shortcut,retro_panel::shortcut_target,int(retro_panel::shortcut_candidate),retro_panel::shortcut_progress,retro_panel::shortcut_too_many,retro_panel::shortcut_conflict,retro_panel::update_choice_open,retro_panel::close_update_now,retro_panel::update_close_failed,display_settings.fps_setting+100*int(display_settings.wide_battle_menus)+200*int(display_settings.wide_menus),
-                                    retro_panel::field_animations_available(),display_settings.smooth_field_animations};
+                                    retro_panel::field_animations_available()+2*retro_panel::cheat_ready[0]+4*retro_panel::cheat_ready[1],
+                                    int(display_settings.smooth_field_animations)+2*display_settings.draw_100+4*display_settings.ap_multiplier};
     UpdateMeter meter=last_meter;
     unsigned update_revision=0;
 #ifdef GEO_NATIVE_CAPTURE

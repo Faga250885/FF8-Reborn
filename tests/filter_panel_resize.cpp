@@ -34,11 +34,11 @@ int main(){
         demand(SetWindowPos(window,nullptr,0,0,example.width,example.height,
                             SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE),"resize window");
         int w=0,h=0;
-        for(auto page:{retro_panel::Section::Display,retro_panel::Section::ScreenFilter,retro_panel::Section::MenuSettings}){
+        for(auto page:{retro_panel::Section::Display,retro_panel::Section::ScreenFilter,retro_panel::Section::MenuSettings,retro_panel::Section::Cheats}){
             retro_panel::page=page;
             const bool filter=page==retro_panel::Section::ScreenFilter;
             const bool display=page==retro_panel::Section::Display;
-            retro_panel::row=filter?retro_panel::Profile:display?retro_panel::InstalledVersion:retro_panel::MenuSize;
+            retro_panel::row=filter?retro_panel::Profile:display?retro_panel::InstalledVersion:page==retro_panel::Section::Cheats?retro_panel::GfAp:retro_panel::MenuSize;
             demand(begin_retro_frame(dc,w,h)&&w==example.width&&h==example.height,"drawable dimensions");
             const auto& panel=ui::panel;
             const int mw=ui::main_width(page),right=mw-9;
@@ -77,6 +77,23 @@ int main(){
                 check_label(L"Installed version",ui::left,vy,122,vy+ui::display_row,ui::ink);
                 auto tag=mod_update::wide(update_version::tag);
                 check_label(tag.c_str(),125,vy,right,vy+ui::display_row,ui::ink,true);
+            }else if(page==retro_panel::Section::Cheats){
+                const int y=ui::first_y+ui::display_row;
+                check_label(L"Draw up to 100",ui::left,ui::first_y,140,y,ui::muted);
+                check_label(L"More AP for GFs",ui::left,y,140,y+ui::display_row,ui::muted);
+                // Every language keeps its titles inside the tabs, with room for the hand.
+                using menu_locale::Language;
+                for(auto language:{Language::Spanish,Language::French,Language::German,Language::Italian,Language::English}){
+                    menu_locale::language=language;int end=-ui::menu_gap;
+                    for(int section=0;section<4;++section){
+                        const auto [x,width]=ui::tab_box(page,section);
+                        demand(x==end+ui::menu_gap&&width>=21+ui::text_width(menu_locale::text(ui::section_names[section])),"tab title does not fit");
+                        end=x+width;
+                    }
+                    demand(end==ui::design_width(page),"tabs must fill the menu");
+                    for(auto row:{L"Draw up to 100",L"More AP for GFs"})
+                        demand(ui::left+ui::text_width(menu_locale::text(row))+5+ui::text_width(menu_locale::text(L"Off"))<=right,"cheat row does not fit");
+                }
             }else{
                 check_label(L"Menu size",ui::left,ui::first_y,125,ui::first_y+ui::display_row,ui::ink);
                 check_label(L"100%",125,ui::first_y,right,ui::first_y+ui::display_row,ui::ink,true);
@@ -97,9 +114,8 @@ int main(){
                 const auto offset=4*(size_t(panel.h-1-selected_y-cy)*panel.w+5+cx);
                 demand(memcmp(expected.pixels+offset,frame.data()+offset,4)==0,"left option missing cursor");
             }
-            const int tab_width=(ui::design_width(page)-2*ui::menu_gap)/3;
-            for(int section=0;section<3;++section){
-                const int x=section*(tab_width+ui::menu_gap);
+            for(int section=0;section<4;++section){
+                const auto [x,tab_width]=ui::tab_box(page,section);
                 const bool active=section==int(page);
                 expected.window(x,0,tab_width,ui::section_height,active,false);
                 const int title=x+(tab_width-ui::text_width(ui::section_names[section]))/2;
@@ -228,12 +244,11 @@ int main(){
                 demand(contains_hand(5,last_y),"last action visible in enlarged menu");
                 change_section(1);
                 const auto pending_hand=[&](Section section){
-                    const int tab=(ui::design_width(page)-2*ui::menu_gap)/3;
-                    return contains_hand(int(section)*(tab+ui::menu_gap)+4,3);
+                    return contains_hand(ui::tab_box(page,int(section)).x+4,3);
                 };
                 redraw();
                 demand(!contains_hand(5,last_y)&&pending_hand(Section::MenuSettings),"cursor moves to pending section");
-                handle_key(VK_RIGHT,L"",edited);redraw();
+                handle_key(VK_RIGHT,L"",edited);handle_key(VK_RIGHT,L"",edited);redraw();
                 demand(pending_hand(Section::Display)&&!pending_hand(Section::MenuSettings)&&!contains_hand(5,last_y),
                        "moving within chooser repaints only its cursor");
                 handle_key(VK_F8,L"",edited);

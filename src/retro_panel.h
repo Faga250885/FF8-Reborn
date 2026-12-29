@@ -6,9 +6,11 @@ static bool open=false,dirty=false,failed=false;
 enum class CloseChoice { Save, Discard, KeepEditing };
 static bool confirm_close=false;
 static CloseChoice close_choice=CloseChoice::KeepEditing;
-enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, Textures, Backgrounds, BattleMenus, GeneralMenus, SmoothFieldAnimations, RowCount };
-enum class Section { Display, ScreenFilter, MenuSettings };
-static constexpr Section sections[]={Section::Display,Section::ScreenFilter,Section::MenuSettings};
+enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, Textures, Backgrounds, BattleMenus, GeneralMenus, SmoothFieldAnimations, Draw100, GfAp, RowCount };
+enum class Section { Display, ScreenFilter, MenuSettings, Cheats };
+static constexpr Section sections[]={Section::Display,Section::ScreenFilter,Section::MenuSettings,Section::Cheats};
+// The cheats exist only in the EFIGS engine: the Japanese edition has no tab for them.
+static int section_count(){return int(std::size(sections))-(engine_layout==&engine_layouts[1]);}
 static Section page=Section::Display;
 static bool choosing_section=false;
 static Section pending_section=Section::Display;
@@ -90,10 +92,14 @@ static int preset(const RetroSettings& s) {
     return s.mode==1?profile_count:profile_count+1;
 }
 static bool field_animations_available(){return display_settings.engine_ready&&engine_layout==&engine_layouts[0];}
+// Which cheats found their place in the engine (EFIGS only).
+static bool cheat_ready[2]={};
+static bool cheat_available(int id){return field_animations_available()&&cheat_ready[id-Draw100];}
 static constexpr Row display_order[]={Aspect,BattleMenus,GeneralMenus,FPS,Map,Sides,Counter,Textures,Backgrounds,SmoothFieldAnimations,ReportBug,ModUpdate,InstalledVersion};
 static constexpr Row filter_order[]={Profile,Lines,Pixels,Edges,Dither,MotionBlur,Scan,Mask,Glow,TVSimulation,TVScreen,PhosphorStrength,PhosphorSharpness,Restore,SaveCustom};
 static constexpr Row menu_order[]={MenuSize,MenuShortcut,PreviousFilterShortcut,NextFilterShortcut};
-static_assert(std::size(display_order)+std::size(filter_order)+std::size(menu_order)==RowCount,"every available setting must be reachable");
+static constexpr Row cheat_order[]={Draw100,GfAp};
+static_assert(std::size(display_order)+std::size(filter_order)+std::size(menu_order)+std::size(cheat_order)==RowCount,"every available setting must be reachable");
 struct RowOrder {
     const Row* rows;
     int count;
@@ -103,6 +109,7 @@ struct RowOrder {
 static constexpr RowOrder order_for(Section view){
     if(view==Section::Display)return {display_order,int(std::size(display_order))};
     if(view==Section::ScreenFilter)return {filter_order,int(std::size(filter_order))};
+    if(view==Section::Cheats)return {cheat_order,int(std::size(cheat_order))};
     return {menu_order,int(std::size(menu_order))};
 }
 static constexpr int custom=profile_count;
@@ -171,7 +178,7 @@ static void focus_section(Section next){
 }
 static void change_section(int step){
     if(confirm_close||update_choice_open)return;
-    constexpr int count=int(std::size(sections));
+    const int count=section_count();
     const auto from=choosing_section?pending_section:page;
     pending_section=sections[(int(from)+step+count)%count];
     choosing_section=true;
@@ -296,6 +303,8 @@ static bool save_file(const wchar_t* path,const RetroSettings& value,int selecte
         if(ok)ok=number(temp,L"Display",display_row==Textures?L"HDTextures":L"HDBackgrounds",display_value);
     }else if(display_row==SmoothFieldAnimations){
         if(ok)ok=number(temp,L"Display",L"SmoothFieldAnimations",display_value);
+    }else if(display_row==Draw100||display_row==GfAp){
+        if(ok)ok=number(temp,L"Cheats",display_row==Draw100?L"Draw100":L"GFAP",display_value);
     }else if(display_row==BattleMenus||display_row==GeneralMenus){
         if(ok)ok=number(temp,L"Display",display_row==BattleMenus?L"WideBattleMenus":L"WideMenus",display_value);
     }else if(display_row>=0){
@@ -458,6 +467,19 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
         return;
     }
     const int step=key==VK_LEFT?-1:1;
+    if(row==Draw100||row==GfAp){
+        if(!cheat_available(row))return;
+        if(row==Draw100){
+            const bool value=!display_settings.draw_100;
+            if(persist(path,s,active_profile,-1,row,value))display_settings.draw_100=value;
+        }else{
+            static constexpr int factors[]={1,2,4};
+            const int at=int(std::find(std::begin(factors),std::end(factors),display_settings.ap_multiplier)-factors);
+            const int value=factors[(at+step+3)%3];
+            if(persist(path,s,active_profile,-1,row,value))display_settings.ap_multiplier=value;
+        }
+        return;
+    }
     if(row==MenuSize){
         const int size=activate?100:std::clamp(display_settings.menu_scale+step*DisplaySettings::menu_scale_step,
                                                 DisplaySettings::min_menu_scale,DisplaySettings::max_menu_scale);
