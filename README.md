@@ -216,7 +216,7 @@ Tested on Windows in widescreen with the limit breaks of Squall (Renzokuken), Ze
 - **Automatic frame rate on Windows.** **Display → Frame rate** offers Auto, Original, 30, 60, 90 and 120 FPS. The 120 FPS target is experimental in both Auto and manual mode.
 - **Battle zooms and camera turns.** Windows 1.4.22 interpolates 3D battle geometry using camera depth to prevent stretching caused by perspective in generated frames. Native battle poses and HUD layout are preserved.
 - **Full language support.** Windows **v1.4.14** and Steam Deck **v1.4.0-deck.20** localize all three menu sections, filter labels, confirmations and on-screen notices. In Windows testing, F8 opened in all six languages and switching between widescreen and 4:3 took effect live on the world map. [View the language gallery](docs/GALLERY.md#menu-languages)
-- **Classic settings menu.** The three sections sit across the top, with the active section highlighted. Press Up on the first option to move the hand to the section row, then Left or Right to choose and A or Enter to open. While navigating settings, L1 and R1 switch sections immediately. The controls panel shows directional-pad and button icons.
+- **Classic settings menu.** The sections sit across the top, with the active section highlighted. Press Up on the first option to move the hand to the section row, then Left or Right to choose and A or Enter to open. While navigating settings, L1 and R1 switch sections immediately. The controls panel shows directional-pad and button icons.
 - **Automatic filter resolution.** Each preset chooses its signal resolution for the current game window. Use Left or Right to adjust it by 5 lines, or Enter / A to return to Auto. The nine percentage sliders move in 10-point steps.
 - **Blurred sidebars.** Fixed a thin dark line where the left sidebar met the picture in prerendered fields at 1280×800. The mod now aligns the blur with the edge drawn by the game.
 - **In-game updates on Windows and Steam Deck.** FF8 Reborn checks its platform's release channel once when the game starts. When a newer version is available, a matching blue notice appears in the upper left with a short Chocobo call. The call plays once for that version per game session. The notice stays for ten seconds and fades over two. Open **F8** or **Select + Start** to see the installed and available versions. Choose **Download update** when you want to install it.
@@ -307,6 +307,8 @@ FF8 Reborn has no measured minimum CPU or GPU for 60 FPS yet. With the engine at
 | Blurred sidebars | Available across all prerendered fields in widescreen. Fills the side margins with diffuse colors from the current scene, including characters near the edges. Deling City is shown as an example. |
 | Full-screen map | Choose the **Original** map or the illustrated **Reborn** atlas. The full map is centered and keeps its proportions. |
 | Screen filter | Choose a preset or edit resolution, pixelation, scanlines, RGB mask, glow, PS1 dithering, edge smoothing and motion blur. Available controls depend on filter type. |
+| Cheats: Draw up to 100 | **Off** by default. When a Draw to stock succeeds, the character gets that spell up to 100. Failed Draws, casting and drawing GFs do not change. |
+| Cheats: More AP for GFs | **Off** by default. **×2** or **×4** the AP that GFs earn in battle. EXP does not change. Neither cheat is available in the Japanese edition. Both are based on code by [dafepro](https://github.com/dafepro). |
 
 ## Screen filters
 
@@ -369,7 +371,7 @@ Under **Screen filter → Motion blur**, use Left/Right to adjust the strength l
 
 ## Live menu and controls
 
-Open the menu with **F8** or **Select + Start**. Choose **Display** for game presentation, **Screen filter** for picture profiles or **Menu settings** for the size of the settings overlay. Adjust **Menu size** from 70% to 150% in steps of 10%. Press Enter or A on this row to return to 100%. The size changes live and is saved separately from filter profiles.
+Open the menu with **F8** or **Select + Start**. Choose **Display** for game presentation, **Screen filter** for picture profiles or **Menu settings** for the size of the settings overlay. **Cheats** holds optional helps that change the difficulty, all off by default. Adjust **Menu size** from 70% to 150% in steps of 10%. Press Enter or A on this row to return to 100%. The size changes live and is saved separately from filter profiles.
 
 The in-game cursor uses the 16 × 16 hand from FFVI. The installer uses the desktop pointer and highlights the focused button. The update notice plays one 0.72-second call from FFVII. [FFVI menu sprite sheet](https://www.spriters-resource.com/snes/ff6/asset/54693/) · [FFVII Chocobo recording](https://ffc.rpgclassics.com/low/species/chocobo.shtml).
 

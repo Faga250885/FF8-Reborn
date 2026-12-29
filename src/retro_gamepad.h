@@ -110,7 +110,7 @@ static void pad_input(Pad& pad,int index,unsigned held,ULONGLONG tick,const wcha
         const int step=(pressed&XINPUT_GAMEPAD_RIGHT_SHOULDER)?1:-1;
         if(choosing_section)change_section(step);
         else if(!confirm_close&&!update_choice_open){
-            constexpr int count=int(std::size(sections));
+            const int count=section_count();
             focus_section(sections[(int(page)+step+count)%count]);
         }
     }
