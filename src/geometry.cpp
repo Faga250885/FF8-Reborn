@@ -82,9 +82,19 @@ struct DisplaySettings {
     // runs at that rate (engine_rate.h): no frame is made up in between. At 30 only battles
     // change, which the game draws 15 times a second.
     int fps_setting=60;
+    // Experimental: a rate of their own for the fields, the world map and the battles, or -1 to
+    // follow the one above. The first two run at 30 in the original game, so 0 is only for battles.
+    enum Zone {field_zone,world_zone,battle_zone,zone_count};
+    static constexpr int same_fps=-1;
+    int zone_fps[zone_count]={same_fps,same_fps,same_fps};
+    static constexpr int known_zone_rate(int zone,int setting){
+        return setting==30||setting==60||(!setting&&zone==battle_zone)?setting:same_fps;
+    }
+    int fps_in(int zone)const{return zone_fps[zone]==same_fps?fps_setting:zone_fps[zone];}
+    // Whether battles are drawn by the engine at more than their original rate.
     bool engine=false;
     bool engine_ready=false;
-    void (*engine_select)(int)=nullptr;
+    void (*engine_select)(int field,int world,int battle)=nullptr;
     int fps_counter=0;
     static constexpr int min_menu_scale=70, max_menu_scale=150, menu_scale_step=10;
     int menu_scale=100;
@@ -112,8 +122,17 @@ struct DisplaySettings {
     static constexpr int default_fps=60;
     void select_fps(int setting){
         fps_setting=known_rate(setting);
-        engine=fps_setting&&engine_ready;
-        if(engine_select)engine_select(engine?fps_setting:0);
+        apply_fps();
+    }
+    void select_zone_fps(int zone,int setting){
+        zone_fps[zone]=known_zone_rate(zone,setting);
+        apply_fps();
+    }
+    void apply_fps(){
+        engine=engine_ready&&fps_in(battle_zone);
+        if(!engine_select)return;
+        if(engine_ready)engine_select(fps_in(field_zone),fps_in(world_zone),fps_in(battle_zone));
+        else engine_select(0,0,0);
     }
     void load(const wchar_t* path);
 } static display_settings;
@@ -123,6 +142,8 @@ static std::atomic<bool> hd_pack_installed{false},hd_refresh{false};
 static std::wstring retro_ini_path;
 #include "retro_panel.h"
 void DisplaySettings::load(const wchar_t* path){
+    for(int zone=0;zone<zone_count;++zone)
+        zone_fps[zone]=known_zone_rate(zone,int(GetPrivateProfileIntW(L"Display",retro_panel::zone_keys[zone],same_fps,path)));
     const int value=GetPrivateProfileIntW(L"Display",L"FPS",default_fps,path);
     select_fps(value);
     if(value!=fps_setting)retro_panel::persist(path,retro,0,-1,retro_panel::FPS,fps_setting);
@@ -3642,7 +3663,7 @@ static void stats(){static double last=0;static unsigned ps=0;
      if(c.frames){
         const double f=1000./c.frames;
         snprintf(line,sizeof(line),"battle ms/frame | poses %.2f | list %.2f | engine draw %.2f | present %.2f (check %.2f, picture %.2f) | game step %.2f a tick | %u ticks, %u frames, %u late, %u checked | chosen %d\n",
-            c.redraw*f,c.list*f,c.draw*f,c.present*f,c.check*f,c.replay*f,c.logic*1000/c.ticks,c.ticks,c.frames,c.late,c.checks,display_settings.fps_setting);
+            c.redraw*f,c.list*f,c.draw*f,c.present*f,c.check*f,c.replay*f,c.logic*1000/c.ticks,c.ticks,c.frames,c.late,c.checks,display_settings.fps_in(DisplaySettings::battle_zone));
         write_stats(line);
      }
      c={};}
@@ -5035,7 +5056,7 @@ static DWORD WINAPI initialize(void* module){
         retro_ini_path+=L"FF8-Horizonte.ini";
         display_settings.load(retro_ini_path.c_str());
     }
-    char config[160];snprintf(config,sizeof(config),"Horizonte: FPS=%d Wide=%d BattleMenus=%d Menus=%d Atlas=%d FieldSides=%d\n",display_settings.fps_setting,display_settings.wide,display_settings.wide_battle_menus,display_settings.wide_menus,display_settings.atlas,display_settings.field_sides);log(config);
+    char config[160];snprintf(config,sizeof(config),"Horizonte: FPS=%d (field %d, world %d, battle %d) Wide=%d BattleMenus=%d Menus=%d Atlas=%d FieldSides=%d\n",display_settings.fps_setting,display_settings.zone_fps[0],display_settings.zone_fps[1],display_settings.zone_fps[2],display_settings.wide,display_settings.wide_battle_menus,display_settings.wide_menus,display_settings.atlas,display_settings.field_sides);log(config);
     if(display_settings.retro.active())log(display_settings.retro.mode==2?"Retro CRT filter enabled\n":"Retro pixel filter enabled\n");
 
     diagnostic_trace=GetFileAttributesA("FF8_geometry_trace.enabled")!=INVALID_FILE_ATTRIBUTES;

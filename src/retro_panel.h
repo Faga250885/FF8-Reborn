@@ -6,7 +6,7 @@ static bool open=false,dirty=false,failed=false;
 enum class CloseChoice { Save, Discard, KeepEditing };
 static bool confirm_close=false;
 static CloseChoice close_choice=CloseChoice::KeepEditing;
-enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, Textures, Backgrounds, BattleMenus, GeneralMenus, SmoothFieldAnimations, Draw100, GfAp, RowCount };
+enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, Textures, Backgrounds, BattleMenus, GeneralMenus, SmoothFieldAnimations, Draw100, GfAp, FieldFPS, WorldFPS, BattleFPS, RowCount };
 enum class Section { Display, ScreenFilter, MenuSettings, Cheats };
 static constexpr Section sections[]={Section::Display,Section::ScreenFilter,Section::MenuSettings,Section::Cheats};
 // The cheats exist only in the EFIGS engine: the Japanese edition has no tab for them.
@@ -95,7 +95,8 @@ static bool field_animations_available(){return display_settings.engine_ready&&e
 // Which cheats found their place in the engine (EFIGS only).
 static bool cheat_ready[2]={};
 static bool cheat_available(int id){return field_animations_available()&&cheat_ready[id-Draw100];}
-static constexpr Row display_order[]={Aspect,BattleMenus,GeneralMenus,FPS,Map,Sides,Counter,Textures,Backgrounds,SmoothFieldAnimations,ReportBug,ModUpdate,InstalledVersion};
+static constexpr const wchar_t* zone_keys[]={L"FieldFPS",L"WorldFPS",L"BattleFPS"};
+static constexpr Row display_order[]={Aspect,BattleMenus,GeneralMenus,FPS,FieldFPS,WorldFPS,BattleFPS,Map,Sides,Counter,Textures,Backgrounds,SmoothFieldAnimations,ReportBug,ModUpdate,InstalledVersion};
 static constexpr Row filter_order[]={Profile,Lines,Pixels,Edges,Dither,MotionBlur,Scan,Mask,Glow,TVSimulation,TVScreen,PhosphorStrength,PhosphorSharpness,Restore,SaveCustom};
 static constexpr Row menu_order[]={MenuSize,MenuShortcut,PreviousFilterShortcut,NextFilterShortcut};
 static constexpr Row cheat_order[]={Draw100,GfAp};
@@ -303,6 +304,8 @@ static bool save_file(const wchar_t* path,const RetroSettings& value,int selecte
         if(ok)ok=number(temp,L"Display",display_row==Textures?L"HDTextures":L"HDBackgrounds",display_value);
     }else if(display_row==SmoothFieldAnimations){
         if(ok)ok=number(temp,L"Display",L"SmoothFieldAnimations",display_value);
+    }else if(display_row>=FieldFPS&&display_row<=BattleFPS){
+        if(ok)ok=number(temp,L"Display",zone_keys[display_row-FieldFPS],display_value);
     }else if(display_row==Draw100||display_row==GfAp){
         if(ok)ok=number(temp,L"Cheats",display_row==Draw100?L"Draw100":L"GFAP",display_value);
     }else if(display_row==BattleMenus||display_row==GeneralMenus){
@@ -467,6 +470,15 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
         return;
     }
     const int step=key==VK_LEFT?-1:1;
+    if(row>=FieldFPS&&row<=BattleFPS){
+        // Same, Original (battles only: elsewhere the original is 30), 30 and 60.
+        static constexpr int rates[]={DisplaySettings::same_fps,0,30,60};
+        const int zone=row-FieldFPS;
+        int at=int(std::find(std::begin(rates),std::end(rates),display_settings.zone_fps[zone])-rates);
+        do at=(at+step+4)%4;while(DisplaySettings::known_zone_rate(zone,rates[at])!=rates[at]);
+        if(persist(path,s,active_profile,-1,row,rates[at]))display_settings.select_zone_fps(zone,rates[at]);
+        return;
+    }
     if(row==Draw100||row==GfAp){
         if(!cheat_available(row))return;
         if(row==Draw100){

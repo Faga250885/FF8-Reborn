@@ -13,7 +13,8 @@ int main(){
     assert(number(path,L"Display",L"FPS",fps));
     auto& s=display_settings.retro;
     auto read=[&](){display_settings.load(path);};
-    auto key=[&](UINT k){handle_key(k,path,s);};
+    // Whoever is typing at the machine must not turn Tab into Shift+Tab.
+    auto key=[&](UINT k){BYTE up[256]{};SetKeyboardState(up);handle_key(k,path,s);};
     Pad pad;
     ULONGLONG tick=0;
     auto tap=[&](WORD held){
