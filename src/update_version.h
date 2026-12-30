@@ -2,10 +2,10 @@
 // Build numbers increase independently on each release channel.
 namespace update_version {
 #ifdef GEO_STEAM_DECK
-constexpr char channel[]="deck", tag[]="v1.8.1-deck.1";
-constexpr unsigned build=1080101;
+constexpr char channel[]="deck", tag[]="v1.9.0-deck.1";
+constexpr unsigned build=1090001;
 #else
-constexpr char channel[]="windows", tag[]="v1.8.1";
-constexpr unsigned build=1080100;
+constexpr char channel[]="windows", tag[]="v1.9.0";
+constexpr unsigned build=1090000;
 #endif
 }
