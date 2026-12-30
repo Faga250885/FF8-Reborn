@@ -27,6 +27,7 @@ static bool resolve(uint32_t buttons,Axes stick){
 static bool enabled(){return display_settings.smooth_field_animations&&efigs()&&!retro_panel::is_open();}
 static uint32_t __cdecl buttons(uint32_t address){
     const uint32_t word=original[0](address);
+    world_camera::on_foot=true;
     steering=enabled()&&retro_panel::attached&&retro_panel::focused(retro_panel::attached)&&
         resolve(word,retro_panel::field_stick::current(GetTickCount()));
     if(!steering)return word;
