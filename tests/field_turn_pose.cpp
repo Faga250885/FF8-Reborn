@@ -172,7 +172,8 @@ int main(){
     }
     cell<uint32_t>(clip)=0xabcdef;
     cell<uint16_t>(npc+0x1c)=0x5678;
-    assert(!geo::display_settings.smooth_field_animations&&tick(0)==yaw(0)&&tick(64)==yaw(64));
+    geo::display_settings.smooth_field_animations=false;
+    assert(tick(0)==yaw(0)&&tick(64)==yaw(64));
     geo::display_settings.smooth_field_animations=true;
     for(int i=0;i<256;i+=32)for(int j=0;j<256;j+=32)if(i!=j)sweep(i,j);
     // Fine continuous steering follows the native direction without delay.

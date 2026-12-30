@@ -324,8 +324,8 @@ FF8 Reborn has no measured minimum CPU or GPU for 60 FPS yet. With the engine at
 | Towns, World map and Battles (experimental) | Give each kind of scene a rate of its own. **Same** (default) follows **Frame rate**. Towns and the world map offer **30** or **60 FPS**; battles also offer **Original** (15 FPS). Useful on slower PCs: if the world map runs in slow motion, set only that one to 30. The mod never changes these choices. |
 | HD textures | Optional pack of sharper textures for the 3D and the pre-rendered backgrounds. **Download** fetches it from the menu (4.4 GB free in the game folder); afterwards the row becomes **On** / **Off**. [Details](#what-is-new-in-version-16) |
 | HD backgrounds | With the pack installed, turns the sharp pre-rendered backgrounds **On** / **Off** on their own, without a restart. |
-| Smooth Field Animations | **Off** by default. Smooths starts, stops and turns in field scenes and lets the left stick steer between the eight usual directions. The D-pad and keyboard keep their usual controls. Requires **60 FPS** at normal speed on the English, French, Italian, German or Spanish game engine. It also lets the left stick walk at any angle on the world map, on foot and at the usual speed; there it works at any frame rate. |
-| World map camera | **Original** by default. **Right stick** gives you the camera of a modern game, on foot: turn it freely, look from overhead or up from the ground, and bring it closer with L2 (LT) or farther with R2 (RT). It never goes through the ground or the mountains: it looks from higher or moves closer to Squall, and comes back smoothly. The buttons that turn the camera keep working, and vehicles keep their own camera. Not available in the Japanese edition. |
+| Smooth Field Animations | **On** by default. Smooths starts, stops and turns in field scenes and lets the left stick steer between the eight usual directions. The D-pad and keyboard keep their usual controls. Requires **60 FPS** at normal speed on the English, French, Italian, German or Spanish game engine. It also lets the left stick walk at any angle on the world map, on foot and at the usual speed; there it works at any frame rate. |
+| World map camera | **Right stick** by default: it gives you the camera of a modern game, on foot: turn it freely, look from overhead or up from the ground, and bring it closer with L2 (LT) or farther with R2 (RT). It never goes through the ground or the mountains: it looks from higher or moves closer to Squall, and comes back smoothly. The buttons that turn the camera keep working, and vehicles keep their own camera. While it is on, R2 zooms instead of switching between the near and far views; choose **Original** to get the game's own camera back. Not available in the Japanese edition. |
 | FPS counter | Shows the frame rate at the top left in pixel type. Choose **Off** (default), **Small**, **Medium** or **Large**. It counts the frames the game presents and updates about twice per second. |
 | Aspect ratio | **Widescreen (experimental)** expands the camera in battle and on the world map. **Original (4:3)** restores the original framing. |
 | Battle menus | With the widescreen picture, **Widescreen** places the commands, names and HP at the screen edges. **Original (4:3)** leaves them in the middle, as in the game. |
@@ -405,9 +405,9 @@ The in-game cursor uses the 16 × 16 hand from FFVI. The installer uses the desk
 | --- | --- | --- |
 | Open the panel | F8 (fixed) | Hold Select and tap Start (View + Menu on Xbox controllers and Steam Deck) |
 | Previous / next factory filter during gameplay | — | Hold Select and tap LB / RB (L1 / R1) |
-| Focus the top sections and highlight the next / previous section | Tab / Shift + Tab | D-pad up from the first row, then left / right |
+| Move to the top sections and show the next / previous one | Tab / Shift + Tab | D-pad up from the first row, then left / right |
 | Switch sections immediately while navigating settings | — | LB / RB (L1 / R1) |
-| Open the highlighted section / return to the previous row | Enter / Esc | A / B |
+| Go from the top sections down to the options / return to where you were | Down or Enter / Esc | D-pad or left stick down, or A / B |
 | Move through settings | Up / Down | D-pad or left stick up / down |
 | Change a value or switch profile | Left / Right | D-pad or left stick left / right |
 | Activate the highlighted action | Enter | A |

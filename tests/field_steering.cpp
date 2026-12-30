@@ -71,7 +71,7 @@ int main(){
     cell<uint8_t>(angle_address+1)=0;
     const pad::Axes stick{10000,30000};
     auto check=[&](){return turn::resolve(angle_address,0,stick);};
-    assert(check()==0);
+    geo::display_settings.smooth_field_animations=false;assert(check()==0);
     geo::display_settings.smooth_field_animations=true;
     uint32_t base=0;
     assert(rate::entity_count(base)==2&&base==list);

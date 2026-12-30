@@ -113,10 +113,10 @@ struct DisplaySettings {
     bool hd_textures=true;
     // The sharp backgrounds of the fields, from the same pack, on a switch of their own.
     bool hd_backgrounds=true;
-    // Optional field movement and analog steering at normal speed and 60 FPS.
-    bool smooth_field_animations=false;
-    // On foot on the world map, the right stick turns and tilts the camera.
-    bool world_camera_stick=false;
+    // Smoother field movement and analog steering at normal speed and 60 FPS; the player can turn it off.
+    bool smooth_field_animations=true;
+    // On foot on the world map, the right stick turns and tilts the camera; it can be turned off too.
+    bool world_camera_stick=true;
     // Cheats, off by default: a successful Draw stocks up to 100, and GFs earn 2 or 4 times the AP.
     bool draw_100=false;
     int ap_multiplier=1;
@@ -159,8 +159,8 @@ void DisplaySettings::load(const wchar_t* path){
     field_sides=GetPrivateProfileIntW(L"Display",L"FieldSides",1,path)!=0;
     hd_textures=GetPrivateProfileIntW(L"Display",L"HDTextures",1,path)!=0;
     hd_backgrounds=GetPrivateProfileIntW(L"Display",L"HDBackgrounds",1,path)!=0;
-    smooth_field_animations=GetPrivateProfileIntW(L"Display",L"SmoothFieldAnimations",0,path)==1;
-    world_camera_stick=GetPrivateProfileIntW(L"Display",L"WorldCameraStick",0,path)==1;
+    smooth_field_animations=GetPrivateProfileIntW(L"Display",L"SmoothFieldAnimations",1,path)!=0;
+    world_camera_stick=GetPrivateProfileIntW(L"Display",L"WorldCameraStick",1,path)!=0;
     draw_100=GetPrivateProfileIntW(L"Cheats",L"Draw100",0,path)==1;
     const int ap=int(GetPrivateProfileIntW(L"Cheats",L"GFAP",1,path));
     ap_multiplier=ap==2||ap==4?ap:1;

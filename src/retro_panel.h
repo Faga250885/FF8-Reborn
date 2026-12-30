@@ -12,9 +12,12 @@ static constexpr Section sections[]={Section::Display,Section::ScreenFilter,Sect
 // The cheats exist only in the EFIGS engine: the Japanese edition has no tab for them.
 static int section_count(){return int(std::size(sections))-(engine_layout==&engine_layouts[1]);}
 static Section page=Section::Display;
-static bool choosing_section=false;
-static Section pending_section=Section::Display;
 static int row=Aspect;
+// With the hand on the tabs, the page below follows it. Where the player came from is kept,
+// so that Esc / B goes back there.
+static bool choosing_section=false;
+static Section left_section=Section::Display;
+static int left_row=Aspect;
 
 static HWND attached=nullptr;
 static RetroSettings* current=nullptr;
@@ -177,12 +180,19 @@ static void focus_section(Section next){
     page=next;
     row=order_for(page).rows[0];
 }
+static void choose_section(){
+    if(!choosing_section){left_section=page;left_row=row;}
+    choosing_section=true;
+}
+static void leave_sections(){
+    choosing_section=false;page=left_section;row=left_row;
+}
 static void change_section(int step){
     if(confirm_close||update_choice_open)return;
+    choose_section();
     const int count=section_count();
-    const auto from=choosing_section?pending_section:page;
-    pending_section=sections[(int(from)+step+count)%count];
-    choosing_section=true;
+    page=sections[(int(page)+step+count)%count];
+    row=page==left_section?left_row:order_for(page).rows[0];
 }
 static void move_row(int step,const RetroSettings& s){
     const auto order=order_for(page);
@@ -413,8 +423,8 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
     if(update_choice_open){handle_update_choice(key);return;}
     if(choosing_section&&key!=VK_F8&&key!=VK_TAB){
         switch(key){
-        case VK_ESCAPE: choosing_section=false;break;
-        case VK_RETURN: focus_section(pending_section);break;
+        case VK_ESCAPE: leave_sections();break;
+        case VK_DOWN: case VK_RETURN: focus_section(page);break;
         case VK_LEFT: change_section(-1);break;
         case VK_RIGHT: change_section(1);break;
         }
@@ -431,7 +441,7 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
     }
     if(key==VK_UP||key==VK_DOWN){
         if(key==VK_UP&&row==order_for(page).rows[0]){
-            pending_section=page;choosing_section=true;return;
+            choose_section();return;
         }
         move_row(key==VK_UP?-1:1,s);
         return;

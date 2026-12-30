@@ -471,9 +471,9 @@ static void render(Canvas& c,const RetroSettings& s,int selected,bool bypass,boo
         c.window(x,0,tab_width,section_height,section==int(page),false);
         const wchar_t* title=menu_locale::text(section_names[section]);
         // The hand needs its own room to the left of the title.
-        const int text_x=x+std::max(choose&&section==int(pending_section)?21:0,(tab_width-text_width(title))/2);
+        const int text_x=x+std::max(choose&&section==int(page)?21:0,(tab_width-text_width(title))/2);
         c.label(title,text_x,0,x+tab_width,section_height,0,ink);
-        if(choose&&section==int(pending_section))c.cursor(x+4,3);
+        if(choose&&section==int(page))c.cursor(x+4,3);
     }
     std::wstring available;
 #ifdef GEO_NATIVE_CAPTURE
@@ -496,8 +496,7 @@ static void render(Canvas& c,const RetroSettings& s,int selected,bool bypass,boo
         else if(page==Section::MenuSettings)draw_menu_settings(c,selected);
         else if(page==Section::Cheats)draw_cheats(c,selected);
         else draw_display(c,selected,update,meter,available,footer);
-        hint=choose?menu_locale::format(L"Enter / A opens {}. Esc / B goes back.",
-                                        menu_locale::text(section_names[int(pending_section)])):
+        hint=choose?menu_locale::text(L"Left and right change section. Down goes to its options."):
                     help(selected,s,update,failed,available);
     }
     c.window(0,footer,mw,footer_height,false,false);
@@ -508,7 +507,7 @@ static void render(Canvas& c,const RetroSettings& s,int selected,bool bypass,boo
     const wchar_t* keys[][2]={{L"L1 R1",menu_locale::text(L"Section")},{L"↑ ↓",menu_locale::text(L"Navigate")},{L"← →",menu_locale::text(L"Adjust")},{L"A",menu_locale::text(L"Select")},{L"B",menu_locale::text(L"Close")}};
     const int sx=mw+menu_gap,ky=main_y;
     const wchar_t* prompt_keys[][2]={{L"↑ ↓",menu_locale::text(L"Navigate")},{L"A",menu_locale::text(L"Select")},{L"B",menu_locale::text(L"Back")}};
-    const wchar_t* chooser_keys[][2]={{L"← →",menu_locale::text(L"Section")},{L"A",menu_locale::text(L"Select")},{L"B",menu_locale::text(L"Back")}};
+    const wchar_t* chooser_keys[][2]={{L"← →",menu_locale::text(L"Section")},{L"↑ ↓",menu_locale::text(L"Navigate")},{L"B",menu_locale::text(L"Back")}};
     const wchar_t* record_keys[][2]={{menu_locale::text(L"1 sec"),menu_locale::text(L"Save")},{L"B",menu_locale::text(L"Cancel")}};
     const wchar_t* update_keys[][2]={{L"↑ ↓",menu_locale::text(L"Navigate")},{L"A",menu_locale::text(L"Select")},{L"B",menu_locale::text(L"Later")}};
     const auto draw_keys=[&](const auto& actions){
@@ -572,7 +571,7 @@ static bool draw(const RetroSettings& settings,int selected,GLuint target,int w,
     const auto textures=page==retro_panel::Section::Display?texture_view():TextureView{};
     const decltype(last_state) state={int(textures.state)+16*int(display_settings.hd_backgrounds),textures.percent,int(textures.received_kib/104858),int(textures.total_kib/104858),display_settings.hd_textures,pw,ph,selected,bypass,failed,settings.mode,settings.lines,settings.pixelation,
                                     settings.scanlines,settings.mask,settings.glow,settings.dither,settings.edge_softness,settings.ps1_raster,retro_panel::active_profile,retro_panel::dirty,settings.phosphors,display_settings.fps_setting,display_settings.atlas,display_settings.wide,display_settings.field_sides,retro_panel::custom_exists,retro_panel::custom_base,settings.tv_screen,settings.phosphor_strength,settings.phosphor_sharpness,display_settings.fps_counter,update,
-                                    settings.motion_blur,w,h,settings.auto_lines,int(page),settings.tv_enabled,display_settings.menu_scale,retro_panel::confirm_close,int(retro_panel::close_choice),retro_panel::choosing_section,int(retro_panel::pending_section),
+                                    settings.motion_blur,w,h,settings.auto_lines,int(page),settings.tv_enabled,display_settings.menu_scale,retro_panel::confirm_close,int(retro_panel::close_choice),retro_panel::choosing_section,
                                     int(display_settings.menu_shortcut),int(display_settings.previous_filter_shortcut),int(display_settings.next_filter_shortcut),retro_panel::recording_shortcut,retro_panel::shortcut_target,int(retro_panel::shortcut_candidate),retro_panel::shortcut_progress,retro_panel::shortcut_too_many,retro_panel::shortcut_conflict,retro_panel::update_choice_open,retro_panel::close_update_now,retro_panel::update_close_failed,display_settings.fps_setting+100*int(display_settings.wide_battle_menus)+200*int(display_settings.wide_menus),
                                     retro_panel::field_animations_available()+2*retro_panel::cheat_ready[0]+4*retro_panel::cheat_ready[1],
                                     int(display_settings.smooth_field_animations)+2*display_settings.draw_100+4*display_settings.ap_multiplier+32*display_settings.world_camera_stick+

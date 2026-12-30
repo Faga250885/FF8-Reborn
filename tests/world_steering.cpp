@@ -35,7 +35,7 @@ int main(){
     // The hooks: off, everything is the game's own answer.
     walk::original[0]=read_word;walk::original[1]=read_x;walk::original[2]=read_y;
     word=walk::up|0x40;
-    assert(!geo::display_settings.smooth_field_animations);
+    geo::display_settings.smooth_field_animations=false;
     assert(walk::buttons(0x203fde8)==word&&walk::read_across(0)==UINT32_MAX&&walk::read_down(0)==UINT32_MAX);
     // On, only the directions are hidden, and only for this decision.
     geo::display_settings.smooth_field_animations=true;
