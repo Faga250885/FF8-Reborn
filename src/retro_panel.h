@@ -6,7 +6,7 @@ static bool open=false,dirty=false,failed=false;
 enum class CloseChoice { Save, Discard, KeepEditing };
 static bool confirm_close=false;
 static CloseChoice close_choice=CloseChoice::KeepEditing;
-enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, Textures, Backgrounds, BattleMenus, GeneralMenus, SmoothFieldAnimations, Draw100, GfAp, FieldFPS, WorldFPS, BattleFPS, RowCount };
+enum Row { Profile, Lines, Pixels, Scan, Mask, Glow, Dither, Edges, MotionBlur, Map, Aspect, FPS, Sides, Counter, TVSimulation, TVScreen, PhosphorStrength, PhosphorSharpness, SaveCustom, Restore, ModUpdate, InstalledVersion, MenuSize, MenuShortcut, PreviousFilterShortcut, NextFilterShortcut, ReportBug, Textures, Backgrounds, BattleMenus, GeneralMenus, SmoothFieldAnimations, Draw100, GfAp, FieldFPS, WorldFPS, BattleFPS, WorldCamera, RowCount };
 enum class Section { Display, ScreenFilter, MenuSettings, Cheats };
 static constexpr Section sections[]={Section::Display,Section::ScreenFilter,Section::MenuSettings,Section::Cheats};
 // The cheats exist only in the EFIGS engine: the Japanese edition has no tab for them.
@@ -96,7 +96,7 @@ static bool field_animations_available(){return display_settings.engine_ready&&e
 static bool cheat_ready[2]={};
 static bool cheat_available(int id){return field_animations_available()&&cheat_ready[id-Draw100];}
 static constexpr const wchar_t* zone_keys[]={L"FieldFPS",L"WorldFPS",L"BattleFPS"};
-static constexpr Row display_order[]={Aspect,BattleMenus,GeneralMenus,FPS,FieldFPS,WorldFPS,BattleFPS,Map,Sides,Counter,Textures,Backgrounds,SmoothFieldAnimations,ReportBug,ModUpdate,InstalledVersion};
+static constexpr Row display_order[]={Aspect,BattleMenus,GeneralMenus,FPS,FieldFPS,WorldFPS,BattleFPS,Map,Sides,Counter,Textures,Backgrounds,SmoothFieldAnimations,WorldCamera,ReportBug,ModUpdate,InstalledVersion};
 static constexpr Row filter_order[]={Profile,Lines,Pixels,Edges,Dither,MotionBlur,Scan,Mask,Glow,TVSimulation,TVScreen,PhosphorStrength,PhosphorSharpness,Restore,SaveCustom};
 static constexpr Row menu_order[]={MenuSize,MenuShortcut,PreviousFilterShortcut,NextFilterShortcut};
 static constexpr Row cheat_order[]={Draw100,GfAp};
@@ -302,8 +302,8 @@ static bool save_file(const wchar_t* path,const RetroSettings& value,int selecte
         if(ok)ok=number(temp,L"Menu",shortcuts[display_row-MenuShortcut].key,display_value);
     }else if(display_row==Textures||display_row==Backgrounds){
         if(ok)ok=number(temp,L"Display",display_row==Textures?L"HDTextures":L"HDBackgrounds",display_value);
-    }else if(display_row==SmoothFieldAnimations){
-        if(ok)ok=number(temp,L"Display",L"SmoothFieldAnimations",display_value);
+    }else if(display_row==SmoothFieldAnimations||display_row==WorldCamera){
+        if(ok)ok=number(temp,L"Display",display_row==WorldCamera?L"WorldCameraStick":L"SmoothFieldAnimations",display_value);
     }else if(display_row>=FieldFPS&&display_row<=BattleFPS){
         if(ok)ok=number(temp,L"Display",zone_keys[display_row-FieldFPS],display_value);
     }else if(display_row==Draw100||display_row==GfAp){
@@ -458,10 +458,11 @@ static void handle_key(UINT key,const wchar_t* path,RetroSettings& s){
         if(persist(path,s,active_profile,-1,Backgrounds,value)){display_settings.hd_backgrounds=value!=0;hd_refresh.store(true);}
         return;
     }
-    if(row==SmoothFieldAnimations){
+    if(row==SmoothFieldAnimations||row==WorldCamera){
         if(!field_animations_available())return;
-        const bool value=!display_settings.smooth_field_animations;
-        if(persist(path,s,active_profile,-1,row,value))display_settings.smooth_field_animations=value;
+        bool& setting=row==WorldCamera?display_settings.world_camera_stick:display_settings.smooth_field_animations;
+        const bool value=!setting;
+        if(persist(path,s,active_profile,-1,row,value))setting=value;
         return;
     }
     if(row==BattleMenus||row==GeneralMenus){

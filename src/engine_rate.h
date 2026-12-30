@@ -307,6 +307,7 @@ static void blend_limb_angles(BYTE* mix,const BYTE* a,const BYTE* b,unsigned bon
 #include "field_rotation.h"
 #include "field_contact.h"
 #include "field_steering.h"
+#include "world_camera.h"
 #include "world_steering.h"
 #include "field_locomotion.h"
 #include "field_turn_pose.h"
@@ -635,6 +636,7 @@ static void tilt_rate(bool halved){
 static void __cdecl world_update(void* cpu){
     const int effective=world_stage_now();
     tilt_rate(effective>=2);
+    world_camera::step(effective>=2?60:30);
     if(effective<2){world_update_original(cpu);return;}
     remember(world_values);remember_models(world_models,world_clocks);
     if(train::enabled)train::begin();

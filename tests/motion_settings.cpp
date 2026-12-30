@@ -73,6 +73,14 @@ int main(){
     display_settings.engine_ready=ready;
     read();assert(!display_settings.smooth_field_animations&&read_int(L"Display",L"SmoothFieldAnimations")==0);
     assert(display_settings.hd_textures==textures&&display_settings.hd_backgrounds==backgrounds);
+    // The camera of the world map: its own row, off until chosen, and only where the engine is known.
+    key(VK_DOWN);assert(selected()==WorldCamera&&!display_settings.world_camera_stick);
+    display_settings.engine_ready=true;engine_layout=&engine_layouts[1];key(VK_RIGHT);assert(!display_settings.world_camera_stick);
+    engine_layout=&engine_layouts[0];key(VK_RIGHT);
+    assert(display_settings.world_camera_stick&&!display_settings.smooth_field_animations&&read_int(L"Display",L"WorldCameraStick")==1);
+    read();assert(display_settings.world_camera_stick);
+    tap(XINPUT_GAMEPAD_A);read();assert(!display_settings.world_camera_stick&&read_int(L"Display",L"WorldCameraStick")==0);
+    display_settings.engine_ready=ready;
     key(VK_DOWN);assert(selected()==ReportBug);
     static int reports=0;
     report_action=[](){++reports;};

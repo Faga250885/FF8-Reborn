@@ -93,6 +93,8 @@ int main(){
                     demand(end==ui::design_width(page),"tabs must fill the menu");
                     for(auto row:{L"Towns (experimental)",L"World map (experimental)",L"Battles (experimental)"})for(auto value:{L"Same",L"Original",L"30 FPS"})
                         demand(ui::left+6+ui::text_width(menu_locale::text(row))+5+ui::text_width(menu_locale::text(value))<=right,"frame rate row does not fit");
+                    for(auto value:{L"Original",L"Right stick"})
+                        demand(ui::left+ui::text_width(menu_locale::text(L"World map camera"))+5+ui::text_width(menu_locale::text(value))<=right,"camera row does not fit");
                     for(auto row:{L"Draw up to 100",L"More AP for GFs"})
                         demand(ui::left+ui::text_width(menu_locale::text(row))+5+ui::text_width(menu_locale::text(L"Off"))<=right,"cheat row does not fit");
                 }
