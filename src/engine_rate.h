@@ -307,6 +307,7 @@ static void blend_limb_angles(BYTE* mix,const BYTE* a,const BYTE* b,unsigned bon
 #include "field_rotation.h"
 #include "field_contact.h"
 #include "field_steering.h"
+#include "world_steering.h"
 #include "field_locomotion.h"
 #include "field_turn_pose.h"
 static void blend_keyframes(uint32_t table,PosePatches& patches,const field_locomotion::Sample* player=nullptr){
@@ -776,6 +777,11 @@ static bool install(){
         field_steering::installed=matches(field_steering::site)&&redirect(field_steering::site);
         if(!field_contact::installed)log("field motion: contact sampling unavailable\n");
         if(!field_steering::installed)log("field motion: native steering only\n");
+        // All three or none: the path and both axes belong to the same decision.
+        world_steering::installed=true;
+        for(const auto& site:world_steering::sites)world_steering::installed&=matches(site);
+        if(world_steering::installed)for(const auto& site:world_steering::sites)redirect(site);
+        else log("world map: native steering only\n");
         // Each cheat needs only its own call; one that is not where it is expected stays off.
         const auto cheat=[&](retro_panel::Row id,const Site& site,const char* failure){
             const bool ready=matches(site)&&redirect(site);
