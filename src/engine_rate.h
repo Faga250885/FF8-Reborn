@@ -307,6 +307,7 @@ static void blend_limb_angles(BYTE* mix,const BYTE* a,const BYTE* b,unsigned bon
 #include "field_rotation.h"
 #include "field_contact.h"
 #include "field_steering.h"
+#include "world_terrain.h"
 #include "world_camera.h"
 #include "world_steering.h"
 #include "field_locomotion.h"
@@ -784,6 +785,9 @@ static bool install(){
         for(const auto& site:world_steering::sites)world_steering::installed&=matches(site);
         if(world_steering::installed)for(const auto& site:world_steering::sites)redirect(site);
         else log("world map: native steering only\n");
+        // The camera needs both: where the view is built, and the walking code that says it is on foot.
+        world_camera::installed=world_steering::installed&&matches(world_camera::site)&&redirect(world_camera::site);
+        if(!world_camera::installed)log("world map: the camera stays the game's own\n");
         // Each cheat needs only its own call; one that is not where it is expected stays off.
         const auto cheat=[&](retro_panel::Row id,const Site& site,const char* failure){
             const bool ready=matches(site)&&redirect(site);

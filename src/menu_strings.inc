@@ -96,7 +96,7 @@
     {L"Not enough free disk space for the download.", L"No hay espacio libre suficiente para la descarga.", L"Espace disque insuffisant pour le téléchargement.", L"Zu wenig freier Speicherplatz für den Download.", L"Spazio su disco insufficiente per il download.", L"ダウンロードがディスクに入りません。"},
     {L"Off", L"Desactivado", L"Désactivé", L"Aus", L"Disattivo", L"オフ"},
     {L"On", L"Activado", L"Activé", L"Ein", L"Attivo", L"オン"},
-    {L"On foot, the right stick turns and tilts the camera.", L"A pie, el stick derecho gira e inclina la cámara.", L"À pied, le stick droit tourne et incline la caméra.", L"Zu Fuß dreht und neigt der rechte Stick die Kamera.", L"A piedi, la levetta destra ruota e inclina la telecamera.", L"この版では使えません。"},
+    {L"On foot: right stick moves it, L2 and R2 zoom.", L"A pie: el stick derecho la mueve, L2 y R2 hacen zoom.", L"À pied : le stick droit la bouge, L2 et R2 zooment.", L"Zu Fuß: rechter Stick bewegt sie, L2 und R2 zoomen.", L"A piedi: lo stick destro la muove, L2 e R2 zoomano.", L"この版では使えません。"},
     {L"Open menu", L"Abrir menú", L"Ouvrir le menu", L"Menü öffnen", L"Apri menu", L"メニューを開く"},
     {L"Open the FF8 Reborn menu for details.", L"Abre el menú de FF8 Reborn para ver los detalles.", L"Ouvrez le menu de FF8 Reborn pour en savoir plus.", L"Öffne das FF8-Reborn-Menü für Details.", L"Apri il menu di FF8 Reborn per i dettagli.", L"詳細はFF8 Rebornメニューで確認できます。"},
     {L"Open the bug report form.", L"Abre el formulario de errores.", L"Ouvre le formulaire de signalement.", L"Öffnet das Fehlerformular.", L"Apre il modulo di segnalazione.", L"不具合報告フォームを開きます。"},

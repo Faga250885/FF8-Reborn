@@ -397,7 +397,7 @@ static std::wstring help(int selected,const RetroSettings& s,retro_panel::Update
     if(selected==SmoothFieldAnimations)return menu_locale::text(field_animations_available()?
         L"Smooth movement and analog steering at 60 FPS and normal speed.":L"Unavailable in this version of the game.");
     if(selected==WorldCamera)return menu_locale::text(field_animations_available()?
-        L"On foot, the right stick turns and tilts the camera.":L"Unavailable in this version of the game.");
+        L"On foot: right stick moves it, L2 and R2 zoom.":L"Unavailable in this version of the game.");
     if(selected==Draw100||selected==GfAp)return menu_locale::text(!cheat_available(selected)?L"Unavailable in this version of the game.":
         selected==Draw100?L"A successful Draw stocks that spell up to 100.":L"GFs earn 2 or 4 times the AP after each battle.");
     if(selected==ModUpdate){

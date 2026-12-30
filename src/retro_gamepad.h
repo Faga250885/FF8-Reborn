@@ -206,10 +206,12 @@ static DWORD filter_game_pad(DWORD result,DWORD id,XINPUT_STATE* state){
 // those reads, never a separate menu poll. This may run on an input thread.
 namespace field_stick {
 struct Axes {int x,y;};
-static std::atomic<uint64_t> samples[4]{},right_samples[4]{};
+static std::atomic<uint64_t> samples[4]{},right_samples[4]{},trigger_samples[4]{};
+// While the camera of the world map uses the triggers, the game does not see them.
+static std::atomic<DWORD> triggers_lent{0};
 static void observe(DWORD id,DWORD result,const XINPUT_STATE* state,bool dpad,DWORD tick){
     if(id>=4)return;
-    if(result!=ERROR_SUCCESS||!state){samples[id]=right_samples[id]=0;return;}
+    if(result!=ERROR_SUCCESS||!state){samples[id]=right_samples[id]=trigger_samples[id]=0;return;}
     // Retain a neutral first pad to prevent other controllers steering it.
     const bool taken=capture_pad.load()||release_pad[id].load(),block=dpad||taken;
     const auto& pad=state->Gamepad;
@@ -219,6 +221,7 @@ static void observe(DWORD id,DWORD result,const XINPUT_STATE* state,bool dpad,DW
     // The right stick has nothing to do with the D-pad: both can be used at once.
     const uint32_t right=taken?0u:uint32_t(uint16_t(pad.sThumbRX))|(uint32_t(uint16_t(pad.sThumbRY))<<16);
     right_samples[id]=(uint64_t(tick?tick:1)<<32)|right;
+    trigger_samples[id]=(uint64_t(tick?tick:1)<<32)|(taken?0u:uint32_t(pad.bLeftTrigger)|(uint32_t(pad.bRightTrigger)<<16));
 }
 static Axes read(const std::atomic<uint64_t> (&samples)[4],DWORD tick){
     if(capture_pad.load())return {};
@@ -236,6 +239,8 @@ static Axes read(const std::atomic<uint64_t> (&samples)[4],DWORD tick){
 }
 static Axes current(DWORD tick){return read(samples,tick);}
 static Axes current_right(DWORD tick){return read(right_samples,tick);}
+// Left in x and right in y, 0 to 255 each.
+static Axes current_triggers(DWORD tick){return read(trigger_samples,tick);}
 }
 static ReadPad game_read=nullptr;
 static DWORD WINAPI game_pad(DWORD id,XINPUT_STATE* state){
@@ -244,6 +249,8 @@ static DWORD WINAPI game_pad(DWORD id,XINPUT_STATE* state){
     const bool dpad=result==ERROR_SUCCESS&&state&&(state->Gamepad.wButtons&dirs);
     filter_game_pad(result,id,state);
     field_stick::observe(id,result,state,dpad,GetTickCount());
+    const DWORD lent=field_stick::triggers_lent.load();
+    if(lent&&result==ERROR_SUCCESS&&state&&std::abs(LONG(GetTickCount()-lent))<200)state->Gamepad.bLeftTrigger=state->Gamepad.bRightTrigger=0;
     return result;
 }
 static DWORD WINAPI glfw_pad(DWORD id,XINPUT_STATE* state){
