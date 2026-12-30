@@ -1,5 +1,5 @@
 FF8-Reborn-feed-1
 deck
-1080001
-v1.8.0-deck.1
-4734518eed5a7a394684e18de6694677bf6a55befdd9eac4c10c8e1caf85de5c
+1080101
+v1.8.1-deck.1
+df8d2a8b38184eba076dcba6bae0d9973b6bad5f64a39ec960fc3f741beaee38
