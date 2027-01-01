@@ -277,7 +277,7 @@ static void draw_display(Canvas& c,int selected,retro_panel::UpdateState update,
               supported?ink:muted,supported?ink:muted);
     const bool bodies=world_models_available();
     row_label(c,WorldModels,selected,rows.y(WorldModels),display_row,menu_locale::text(L"World map characters"),
-              bodies?menu_locale::text(display_settings.world_town_models?L"Detailed":L"Original"):L"—",display_width-9,
+              bodies?menu_locale::text(display_settings.world_town_models?L"Experimental":L"Original"):L"—",display_width-9,
               bodies?ink:muted,bodies?ink:muted);
     draw_update(c,selected,update,meter,available,rows);
 }

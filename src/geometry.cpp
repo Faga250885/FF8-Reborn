@@ -5106,6 +5106,10 @@ static DWORD WINAPI initialize(void* module){
         log(native_pose::install_world()?"world wide clipping enabled\n":"world wide clipping unavailable\n");
         if(!native_pose::world_projection::install((BYTE*)engine+engine_layout->terrain_target))
             log("world map: close terrain corners left as the game has them\n");
+        const bool japanese=engine_layout!=&engine_layouts[0];
+        log(native_pose::world_models::install((BYTE*)engine+at(0x8dd9a3,0x917ca1),
+            japanese?native_pose::world_models::tests_japanese:native_pose::world_models::tests)?
+            "world map models reach the sides of the picture\n":"world map models keep the sides of a 4:3 picture\n");
     }
 #endif
     try{

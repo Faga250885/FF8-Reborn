@@ -107,6 +107,7 @@ static void __cdecl projected(void*cpu){
     }
 }
 #include "world_projection.h"
+#include "world_model_edges.h"
 static int world_margin(){
     return height>0?std::clamp(int(std::ceil(896.*width/height))-1280+8,0,8192):512;
 }
@@ -190,9 +191,12 @@ static void __cdecl world_projected(void*cpu){
     bool valid=enabled&&wide_picture()&&sp<=UINT32_MAX-8&&
         (deck_renderer?terrain_count(sp+4,count):fetch(sp+4,&count,4))&&count>0&&count<=4096;
     world_original(cpu);
+    // Models are drawn before the ground, so they take the sides of the frame before.
+    const bool wide=enabled&&wide_picture()&&height>0;
+    const int guard=wide?int(std::ceil(4*turn_guard(width,height,448))):0;
+    const int margin=wide?world_margin()+guard:0;
+    world_models::widen(margin);
     if(!valid)return;
-    const int guard=int(std::ceil(4*turn_guard(width,height,448)));
-    const int margin=world_margin()+guard;
     ReadableRegion writable;
     for(uint32_t i=0;i<count;){
         const uint32_t addr=engine_layout->terrain_points+8*i;
