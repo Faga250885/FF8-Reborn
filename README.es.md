@@ -1,12 +1,12 @@
 # FF8 Reborn
 
-**[Descargar para Windows](https://github.com/Faga250885/FF8-Reborn/releases/latest/download/FF8-Reborn-Setup.exe)** · **[Descargar para Steam Deck](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.9.0-deck.1/FF8-Reborn-Deck-Setup)** · [Read in English](README.md) · [Galería de capturas](docs/GALERIA.md)
+**[Descargar para Windows](https://github.com/Faga250885/FF8-Reborn/releases/latest/download/FF8-Reborn-Setup.exe)** · **[Descargar para Steam Deck](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.9.1-deck.1/FF8-Reborn-Deck-Setup)** · [Read in English](README.md) · [Galería de capturas](docs/GALERIA.md)
 
 > [!IMPORTANT]
 > **Versión 1.5: el motor del juego corre a 60 FPS.** FF8 Reborn ya no genera cuadros intermedios. Ahora hace que el propio motor de FINAL FANTASY VIII avance y dibuje 60 veces por segundo en ciudades, en el mapamundi y en las batallas. En busca de estabilidad, esta versión ofrece **Original**, **30 FPS** o **60 FPS**; pronto trabajaremos en una versión de 120 FPS. [Cómo funciona y por qué es mejor](#el-motor-a-60-fps)
 
 > [!NOTE]
-> **Steam Deck.** La versión 1.9.0-deck.1 lleva el mismo motor a 60 FPS. Está compilada y probada con el renderizador de Deck en un PC con Windows; versiones 1.7 anteriores ya se han jugado en una Deck física. Ahí también se empieza en 60 FPS, y la velocidad que eliges nunca cambia sola. En una escena que la consola no sostenga a 60, el juego va algo más lento; elige 30 FPS si lo notas. Usa **Pantalla → Buscar actualizaciones** y reinicia el juego para instalar la [actualización de Deck](https://github.com/Faga250885/FF8-Reborn/releases/tag/v1.9.0-deck.1).
+> **Steam Deck.** La versión 1.9.1-deck.1 lleva el mismo motor a 60 FPS. Está compilada y probada con el renderizador de Deck en un PC con Windows; versiones 1.7 anteriores ya se han jugado en una Deck física. Ahí también se empieza en 60 FPS, y la velocidad que eliges nunca cambia sola. En una escena que la consola no sostenga a 60, el juego va algo más lento; elige 30 FPS si lo notas. Usa **Pantalla → Buscar actualizaciones** y reinicia el juego para instalar la [actualización de Deck](https://github.com/Faga250885/FF8-Reborn/releases/tag/v1.9.1-deck.1).
 
 FF8 Reborn es un mod visual gratuito para **FINAL FANTASY VIII Remastered** de Steam. Hace que el motor del juego corra a 60 FPS en Windows y Steam Deck, sin generar cuadros, o te deja la cadencia original. También puedes ampliar la cámara de batallas y mapamundi y ajustar cómo se integran los modelos con los fondos prerenderizados. Todo se cambia desde el menú mientras juegas.
 
@@ -78,6 +78,13 @@ Estas vistas utilizan el renderizador actual del mod sobre una escena capturada 
 **Edición japonesa.** El motor a 60 funciona igual con `FFVIII_JP.dll` que con `FFVIII_EFIGS.dll` (inglés, español, francés, alemán e italiano). La interpolación de las versiones anteriores ya no forma parte del mod.
 
 **Límites conocidos.** En el PC de pruebas, la tormenta de Quezacotl (de 2 a 4 segundos) y la llegada de Doomtrain (unos 6 segundos) dibujan más de mil piezas por cuadro y se muestran a 30 cuadros por segundo; después vuelven a 60. Algunos efectos de invocaciones y magias están hechos para la imagen 4:3. En pantalla ancha, la ola y los rayos de luz de Sirena o el campo de hielo de Shiva terminan donde terminaba la imagen 4:3, igual que en versiones anteriores. Triple Triad conserva su tablero 4:3 entre barras laterales.
+
+## Novedades de la versión 1.9.1 (Windows) y 1.9.1-deck.1 (Steam Deck)
+
+- **Los combates contra jefes ya no se quedan en negro.** A 30 o 60 FPS, los combates con modelos muy grandes podían mostrar solo los menús sobre una pantalla negra mientras la pelea seguía. Pasaba con el X-ATM092 en Dollet, y podía pasar también con el BGH251F2 y en el combate final.
+- **Fondos HD corregidos en 82 lugares.** En Dollet, la Base Lunar, el puente del Jardín y otros sitios, parte del escenario se había hecho con el cielo de detrás y se veía borroso. Si tienes las texturas HD, elige **F8 → Pantalla → Texturas HD → Descargar actualización** (cerca de 1 GB, opcional).
+- **El movimiento suave y la cámara con el stick derecho vienen activados.** Son **Animaciones fluidas** y **Cámara del mapamundi**. Si ya habías cambiado alguna, se respeta tu elección. No están disponibles en la edición japonesa.
+- **Menú F8 más cómodo.** En las pestañas de arriba, izquierda y derecha cambian la sección al momento, y abajo entra directo a sus opciones.
 
 ## Novedades de la versión 1.9.0 (Windows) y 1.9.0-deck.1 (Steam Deck)
 
@@ -270,18 +277,18 @@ La animación se grabó con la versión 1.4, que todavía ofrecía un objetivo d
 | **30 FPS** | El juego dibuja a su ritmo habitual, unos 30 FPS. | La lógica sigue a 15 pasos por segundo y el motor dibuja 30 cuadros por segundo con una pose intermedia. |
 | **60 FPS** (predeterminada en instalaciones nuevas) | El motor del juego corre a 60 pasos por segundo. | La lógica sigue a 15 pasos por segundo y el motor dibuja 60 cuadros por segundo con poses intermedias. |
 
-La Deck usa el mismo motor a 60 FPS que Windows. [Cómo funciona](#el-motor-a-60-fps). Las películas mantienen su cadencia original. La versión 1.9.0-deck.1 se probó con el renderizador de Deck en Windows; versiones 1.7 anteriores ya se han jugado en una Deck física. Si la consola no sostiene 60 FPS, por ejemplo con su límite en 40 FPS, el juego va más lento; en ese caso elige 30 FPS.
+La Deck usa el mismo motor a 60 FPS que Windows. [Cómo funciona](#el-motor-a-60-fps). Las películas mantienen su cadencia original. La versión 1.9.1-deck.1 se probó con el renderizador de Deck en Windows; versiones 1.7 anteriores ya se han jugado en una Deck física. Si la consola no sostiene 60 FPS, por ejemplo con su límite en 40 FPS, el juego va más lento; en ese caso elige 30 FPS.
 
 ### Instalar o actualizar en Steam Deck
 
 Si tienes la versión **1.4.0-deck.1** o posterior, pulsa **View + Menu → Check for updates → Download update**. Cuando aparezca **Update ready**, cierra FFVIII y su lanzador y vuelve a abrir el juego. Si ya tenías seleccionado **Original**, se conserva; si tenías 30 o 60 FPS, también. Para instalar por primera vez, sigue estos pasos.
 
 1. Instala **FINAL FANTASY VIII Remastered** en Steam. Cierra el juego y su lanzador.
-2. Cambia al modo Escritorio y descarga [FF8-Reborn-Deck-Setup](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.9.0-deck.1/FF8-Reborn-Deck-Setup).
+2. Cambia al modo Escritorio y descarga [FF8-Reborn-Deck-Setup](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.9.1-deck.1/FF8-Reborn-Deck-Setup).
 3. En Dolphin, haz clic derecho sobre el archivo. En **Propiedades → Permisos**, marca **Es ejecutable** y pulsa **Aceptar**.
 4. Abre el archivo con doble clic y pulsa **Install**. Cuando termine, vuelve al modo Juego y abre FFVIII desde Steam. Pulsa **Vista + Menú** a la vez para abrir los ajustes del mod.
 
-El instalador reconoce las bibliotecas de Steam, incluidas las de la microSD. Si te pide localizar una biblioteca, elige la carpeta que contiene `steamapps`. Para quitar el mod, cierra el juego, abre de nuevo el instalador y elige **Uninstall**. La interfaz usa Python 3.8 o superior y Zenity. También está disponible el [instalador de línea de comandos](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.9.0-deck.1/FF8-Reborn-Deck.pyz).
+El instalador reconoce las bibliotecas de Steam, incluidas las de la microSD. Si te pide localizar una biblioteca, elige la carpeta que contiene `steamapps`. Para quitar el mod, cierra el juego, abre de nuevo el instalador y elige **Uninstall**. La interfaz usa Python 3.8 o superior y Zenity. También está disponible el [instalador de línea de comandos](https://github.com/Faga250885/FF8-Reborn/releases/download/v1.9.1-deck.1/FF8-Reborn-Deck.pyz).
 
 Si acabamos de publicar una versión y ves **Up to date**, compara **Display → Installed version** con la versión de Steam Deck que aparece arriba. GitHub puede tardar unos minutos en mostrarla al juego. Pulsa **Check for updates** de nuevo. Si la fila cambia a **Download update**, pulsa **A** otra vez para descargarla. También puedes cerrar FFVIII y usar **Update or repair** en el instalador de modo Escritorio para actualizar conservando tus ajustes.
 
@@ -324,8 +331,8 @@ FF8 Reborn aún no tiene una CPU o GPU mínima medida para 60 FPS. Con el motor 
 | Towns, World map y Battles (Ciudades, Mapamundi y Batallas, experimental) | Da a cada tipo de escena su propia velocidad. **Same** (Igual, predeterminado) sigue la de **Frame rate**. Ciudades y mapamundi admiten **30** o **60 FPS**; las batallas, además, **Original** (15 FPS). Es útil en PC modestos: si el mapamundi va a cámara lenta, pon solo ese a 30. El mod nunca cambia estas opciones por su cuenta. |
 | HD textures | Paquete opcional de texturas más nítidas para el 3D y los fondos prerrenderizados. **Descargar** lo baja desde el menú (4,4 GB libres en la carpeta del juego); después la fila pasa a **Sí** / **No**. [Detalles](#novedades-de-la-versión-16) |
 | HD backgrounds | Con el paquete instalado, pone los fondos prerrenderizados nítidos en **Sí** / **No** por separado, sin reiniciar. |
-| Smooth Field Animations (Animaciones fluidas) | **Desactivado** por defecto. Suaviza los arranques, las paradas y los giros en los escenarios y permite moverse en direcciones intermedias con el stick izquierdo. La cruceta y el teclado conservan sus controles habituales. Requiere **60 FPS** a velocidad normal en las versiones en español, inglés, francés, italiano o alemán. También permite caminar en cualquier ángulo por el mapamundi con el stick izquierdo, a pie y a la velocidad de siempre; ahí funciona con cualquier velocidad de cuadros. |
-| World map camera (Cámara del mapamundi) | **Original** por defecto. Con **Stick derecho** tienes la cámara de un juego moderno, a pie: la giras libremente, miras desde arriba o desde el suelo hacia el cielo, y la acercas con L2 (LT) o la alejas con R2 (RT). Nunca atraviesa el suelo ni las montañas: mira desde más arriba o se acerca a Squall, y vuelve con suavidad. Los botones que giran la cámara siguen funcionando y los vehículos conservan su cámara. No está disponible en la edición japonesa. |
+| Smooth Field Animations (Animaciones fluidas) | **Activado** por defecto. Suaviza los arranques, las paradas y los giros en los escenarios y permite moverse en direcciones intermedias con el stick izquierdo. La cruceta y el teclado conservan sus controles habituales. Requiere **60 FPS** a velocidad normal en las versiones en español, inglés, francés, italiano o alemán. También permite caminar en cualquier ángulo por el mapamundi con el stick izquierdo, a pie y a la velocidad de siempre; ahí funciona con cualquier velocidad de cuadros. |
+| World map camera (Cámara del mapamundi) | **Stick derecho** por defecto: tienes la cámara de un juego moderno, a pie: la giras libremente, miras desde arriba o desde el suelo hacia el cielo, y la acercas con L2 (LT) o la alejas con R2 (RT). Nunca atraviesa el suelo ni las montañas: mira desde más arriba o se acerca a Squall, y vuelve con suavidad. Los botones que giran la cámara siguen funcionando y los vehículos conservan su cámara. Mientras está activa, R2 hace zoom en lugar de cambiar entre la vista cercana y la lejana; elige **Original** para volver a la cámara del juego. No está disponible en la edición japonesa. |
 | FPS counter | Muestra los FPS arriba a la izquierda con tipografía pixelada. Elige **Off** (predeterminado), **Small**, **Medium** o **Large**. Cuenta los cuadros que presenta el juego y actualiza la cifra aproximadamente dos veces por segundo. |
 | Aspect ratio | **Widescreen (experimental)** amplía la cámara de batallas y mapamundi. **Original (4:3)** recupera el encuadre original. |
 | Battle menus | Con la imagen panorámica, **Widescreen** lleva los comandos, nombres y VIT a los bordes. **Original (4:3)** los deja en el centro, como en el juego. |
@@ -405,9 +412,9 @@ Dentro del juego, la manito de 16 × 16 píxeles de FFVI señala la opción acti
 | --- | --- | --- |
 | Abrir el menú | F8 (fijo) | Mantén Select y pulsa Start (Vista + Menú en Xbox y Steam Deck) |
 | Filtro de fábrica anterior / siguiente durante la partida | — | Mantén Select y pulsa LB / RB (L1 / R1) |
-| Ir a las secciones superiores y señalar la siguiente / anterior | Tab / Mayús + Tab | Cruceta arriba desde la primera fila, luego izquierda / derecha |
+| Ir a las secciones superiores y mostrar la siguiente / anterior | Tab / Mayús + Tab | Cruceta arriba desde la primera fila, luego izquierda / derecha |
 | Cambiar de sección directamente al recorrer las opciones | — | LB / RB (L1 / R1) |
-| Abrir la sección resaltada / regresar a la fila anterior | Intro / Esc | A / B |
+| Bajar de las secciones a las opciones / volver a donde estabas | Abajo o Intro / Esc | Cruceta o palanca izquierda abajo, o A / B |
 | Recorrer las opciones | Arriba / Abajo | Cruceta o palanca izquierda arriba / abajo |
 | Cambiar un valor o perfil | Izquierda / Derecha | Cruceta o palanca izquierda a los lados |
 | Ejecutar la acción seleccionada | Intro | A |

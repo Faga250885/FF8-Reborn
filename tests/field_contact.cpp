@@ -50,7 +50,8 @@ int main(){
     auto& frame=cell<uint32_t>(rate::field_frames);
     frame=40;
     auto recent=[&](){return contact::recent(actor,field_id,frame);};
-    probe();assert(!recent()); // Smoothing is off by default.
+    geo::display_settings.smooth_field_animations=false;
+    probe();assert(!recent()); // With the smoothing off, nothing is noted.
     geo::display_settings.smooth_field_animations=true;
     probe(0);assert(!recent()); // NPC approaching the player
     probe(1,0);assert(!recent()); // nonblocking touch

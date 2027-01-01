@@ -251,10 +251,11 @@ int main(){
                     return contains_hand(ui::tab_box(page,int(section)).x+4,3);
                 };
                 redraw();
-                demand(!contains_hand(5,last_y)&&pending_hand(Section::MenuSettings),"cursor moves to pending section");
+                demand(!contains_hand(5,last_y)&&pending_hand(Section::MenuSettings),"the hand moves to the next section");
                 handle_key(VK_RIGHT,L"",edited);handle_key(VK_RIGHT,L"",edited);redraw();
                 demand(pending_hand(Section::Display)&&!pending_hand(Section::MenuSettings)&&!contains_hand(5,last_y),
-                       "moving within chooser repaints only its cursor");
+                       "the page follows the hand along the tabs");
+                demand(page==Section::Display,"the section under the hand is the one shown");
                 handle_key(VK_F8,L"",edited);
                 for(auto choice:{CloseChoice::Save,CloseChoice::Discard,CloseChoice::KeepEditing}){
                     close_choice=choice;
@@ -266,9 +267,9 @@ int main(){
                 demand(pending_hand(Section::Display)&&!contains_hand(5,last_y),"keep editing returns to the chooser");
                 handle_key(VK_ESCAPE,L"",edited);redraw();
                 demand(contains_hand(5,last_y)&&!pending_hand(Section::Display),"cancel restores the scrolled left row");
-                change_section(1);handle_key(VK_RETURN,L"",edited);redraw();
+                change_section(1);handle_key(VK_DOWN,L"",edited);redraw();
                 demand(page==Section::MenuSettings&&contains_hand(5,ui::first_y+(ui::display_row-16)/2)&&
-                       !pending_hand(Section::MenuSettings),"committing a section focuses its first option");
+                       !pending_hand(Section::MenuSettings),"Down enters the section on its first option");
                 dirty=false;
                 for(auto target:{MenuShortcut,PreviousFilterShortcut,NextFilterShortcut}){
                     row=target;

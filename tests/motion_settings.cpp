@@ -54,29 +54,41 @@ int main(){
         tap(XINPUT_GAMEPAD_DPAD_DOWN);
     }
     assert(selected()==Aspect);
-    key(VK_UP);assert(choosing_section&&pending_section==Section::Display);
-    key(VK_DOWN);assert(choosing_section&&pending_section==Section::Display);
-    key(VK_RETURN);assert(!choosing_section&&selected()==Aspect);
+    // From the tabs, Down goes back to the options without choosing the section first.
+    key(VK_UP);assert(choosing_section&&section_view()==Section::Display);
+    key(VK_UP);assert(choosing_section);
+    key(VK_DOWN);assert(!choosing_section&&section_view()==Section::Display&&selected()==Aspect);
+    key(VK_UP);key(VK_RETURN);assert(!choosing_section&&selected()==Aspect);
     key(VK_DOWN);key(VK_UP);assert(selected()==Aspect);
+    // Left and Right show each section at once; Down enters the one on screen.
+    tap(XINPUT_GAMEPAD_DPAD_UP);tap(XINPUT_GAMEPAD_DPAD_RIGHT);
+    assert(choosing_section&&section_view()==Section::ScreenFilter);
+    tap(XINPUT_GAMEPAD_DPAD_RIGHT);assert(choosing_section&&section_view()==Section::MenuSettings);
+    tap(XINPUT_GAMEPAD_DPAD_DOWN);assert(!choosing_section&&section_view()==Section::MenuSettings&&selected()==MenuSize);
+    // Esc / B goes back to where the hand was.
+    key(VK_DOWN);key(VK_TAB);assert(choosing_section&&section_view()==Section::Cheats&&selected()==Draw100);
+    tap(XINPUT_GAMEPAD_B);assert(!choosing_section&&section_view()==Section::MenuSettings&&selected()==MenuShortcut);
+    go(Aspect);
     const bool ready=display_settings.engine_ready;
     const bool textures=display_settings.hd_textures,backgrounds=display_settings.hd_backgrounds;
     go(Backgrounds);tap(XINPUT_GAMEPAD_DPAD_DOWN);assert(selected()==SmoothFieldAnimations);
-    assert(!display_settings.smooth_field_animations);
+    // On for whoever never touched it; a saved choice stays.
+    assert(display_settings.smooth_field_animations&&read_int(L"Display",L"SmoothFieldAnimations")==-1);
     display_settings.engine_ready=false;key(VK_RIGHT);
-    assert(!display_settings.smooth_field_animations);
+    assert(display_settings.smooth_field_animations);
     display_settings.engine_ready=true;engine_layout=&engine_layouts[1];tap(XINPUT_GAMEPAD_A);
-    assert(!display_settings.smooth_field_animations);
-    engine_layout=&engine_layouts[0];key(VK_RIGHT);
+    assert(display_settings.smooth_field_animations);
+    engine_layout=&engine_layouts[0];key(VK_RIGHT);assert(!display_settings.smooth_field_animations);key(VK_RIGHT);
     assert(display_settings.smooth_field_animations&&read_int(L"Display",L"SmoothFieldAnimations")==1);
     read();assert(display_settings.smooth_field_animations);
     tap(XINPUT_GAMEPAD_A);assert(!display_settings.smooth_field_animations&&!dirty);
     display_settings.engine_ready=ready;
     read();assert(!display_settings.smooth_field_animations&&read_int(L"Display",L"SmoothFieldAnimations")==0);
     assert(display_settings.hd_textures==textures&&display_settings.hd_backgrounds==backgrounds);
-    // The camera of the world map: its own row, off until chosen, and only where the engine is known.
-    key(VK_DOWN);assert(selected()==WorldCamera&&!display_settings.world_camera_stick);
-    display_settings.engine_ready=true;engine_layout=&engine_layouts[1];key(VK_RIGHT);assert(!display_settings.world_camera_stick);
-    engine_layout=&engine_layouts[0];key(VK_RIGHT);
+    // The camera of the world map: its own row, on from the start, and only where the engine is known.
+    key(VK_DOWN);assert(selected()==WorldCamera&&display_settings.world_camera_stick&&read_int(L"Display",L"WorldCameraStick")==-1);
+    display_settings.engine_ready=true;engine_layout=&engine_layouts[1];key(VK_RIGHT);assert(display_settings.world_camera_stick);
+    engine_layout=&engine_layouts[0];key(VK_RIGHT);assert(!display_settings.world_camera_stick);key(VK_RIGHT);
     assert(display_settings.world_camera_stick&&!display_settings.smooth_field_animations&&read_int(L"Display",L"WorldCameraStick")==1);
     read();assert(display_settings.world_camera_stick);
     tap(XINPUT_GAMEPAD_A);read();assert(!display_settings.world_camera_stick&&read_int(L"Display",L"WorldCameraStick")==0);
@@ -153,22 +165,22 @@ int main(){
         display_settings.engine_ready=was_ready;engine_layout=layout;
     }
     tap(XINPUT_GAMEPAD_RIGHT_SHOULDER);assert(!choosing_section&&section_view()==Section::Display&&selected()==Aspect);
-    key(VK_UP);assert(choosing_section&&pending_section==Section::Display);
-    key(VK_LEFT);assert(pending_section==Section::Cheats);
-    tap(XINPUT_GAMEPAD_DPAD_RIGHT);assert(pending_section==Section::Display);
-    key(VK_TAB);assert(pending_section==Section::ScreenFilter);
-    assert(display_settings.wide==initial_wide&&selected()==Aspect&&!dirty);
+    key(VK_UP);assert(choosing_section&&section_view()==Section::Display);
+    key(VK_LEFT);assert(section_view()==Section::Cheats);
+    tap(XINPUT_GAMEPAD_DPAD_RIGHT);assert(section_view()==Section::Display&&selected()==Aspect);
+    key(VK_TAB);assert(section_view()==Section::ScreenFilter);
+    assert(display_settings.wide==initial_wide&&!dirty);
     tap(XINPUT_GAMEPAD_A);assert(!choosing_section&&section_view()==Section::ScreenFilter&&selected()==Profile);
-    tap(XINPUT_GAMEPAD_DPAD_UP);assert(choosing_section&&pending_section==Section::ScreenFilter);
+    tap(XINPUT_GAMEPAD_DPAD_UP);assert(choosing_section&&section_view()==Section::ScreenFilter);
     tap(XINPUT_GAMEPAD_A);
     assert(selected()==Profile&&active_profile==8&&same_filter(initial,s)&&!dirty);
     go(Glow);key(VK_RIGHT);
     assert(dirty&&s.glow==10);
-    key(VK_TAB);assert(choosing_section&&pending_section==Section::MenuSettings&&selected()==Glow);
-    key(VK_ESCAPE);assert(!choosing_section&&selected()==Glow&&s.glow==10&&dirty);
+    key(VK_TAB);assert(choosing_section&&section_view()==Section::MenuSettings);
+    key(VK_ESCAPE);assert(!choosing_section&&section_view()==Section::ScreenFilter&&selected()==Glow&&s.glow==10&&dirty);
     key(VK_TAB);tap(XINPUT_GAMEPAD_START|XINPUT_GAMEPAD_BACK);
-    assert(confirm_close&&choosing_section&&dirty&&pending_section==Section::MenuSettings);
-    key(VK_RETURN);assert(!confirm_close&&choosing_section&&selected()==Glow);
+    assert(confirm_close&&choosing_section&&dirty&&section_view()==Section::MenuSettings);
+    key(VK_RETURN);assert(!confirm_close&&choosing_section);
     tap(XINPUT_GAMEPAD_B);assert(!choosing_section&&selected()==Glow&&dirty&&s.glow==10);
     key(VK_TAB);key(VK_RETURN);assert(selected()==MenuSize&&section_view()==Section::MenuSettings);
     tap(XINPUT_GAMEPAD_DPAD_RIGHT);
@@ -304,9 +316,8 @@ int main(){
     // A disabled filter skips its inactive sliders in both directions.
     key(VK_DOWN);assert(selected()==SaveCustom);
     key(VK_UP);assert(selected()==Profile);
-    key(VK_UP);assert(choosing_section&&pending_section==Section::ScreenFilter);
-    key(VK_DOWN);assert(choosing_section&&pending_section==Section::ScreenFilter);
-    key(VK_RETURN);assert(!choosing_section&&selected()==Profile&&section_view()==Section::ScreenFilter);
+    key(VK_UP);assert(choosing_section&&section_view()==Section::ScreenFilter);
+    key(VK_DOWN);assert(!choosing_section&&selected()==Profile&&section_view()==Section::ScreenFilter);
     tap(XINPUT_GAMEPAD_DPAD_LEFT);
     assert(active_profile==custom&&s.motion_blur==0);
     go(Restore);

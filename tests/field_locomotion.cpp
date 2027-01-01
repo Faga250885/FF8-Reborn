@@ -247,7 +247,7 @@ int main(){
     cell<uint32_t>(rate::models+slot*4)=model;
     cell<uint16_t>(model+0xe)=3;
     frame(idle,1000);frame(walk,72);frame(walk+bytes,92);frame(run,144);frame(run+bytes,164);
-    assert(!geo::display_settings.smooth_field_animations);
+    geo::display_settings.smooth_field_animations=false;
     assert(tick(idle,0)==1000&&tick(walk,4096)==72);
     geo::display_settings.smooth_field_animations=true;
     cycle(walk,72,4096);cycle(run,144,8192);
