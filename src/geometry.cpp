@@ -116,7 +116,7 @@ struct DisplaySettings {
     // Smoother field movement and analog steering at normal speed and 60 FPS; the player can turn it off.
     bool smooth_field_animations=true;
     // On foot on the world map, the right stick turns and tilts the camera; it can be turned off too.
-    bool world_camera_stick=true;
+    bool world_camera_stick=true,world_town_models=false;
     // Cheats, off by default: a successful Draw stocks up to 100, and GFs earn 2 or 4 times the AP.
     bool draw_100=false;
     int ap_multiplier=1;
@@ -161,6 +161,7 @@ void DisplaySettings::load(const wchar_t* path){
     hd_backgrounds=GetPrivateProfileIntW(L"Display",L"HDBackgrounds",1,path)!=0;
     smooth_field_animations=GetPrivateProfileIntW(L"Display",L"SmoothFieldAnimations",1,path)!=0;
     world_camera_stick=GetPrivateProfileIntW(L"Display",L"WorldCameraStick",1,path)!=0;
+    world_town_models=GetPrivateProfileIntW(L"Display",L"WorldTownModels",0,path)!=0;
     draw_100=GetPrivateProfileIntW(L"Cheats",L"Draw100",0,path)==1;
     const int ap=int(GetPrivateProfileIntW(L"Cheats",L"GFAP",1,path));
     ap_multiplier=ap==2||ap==4?ap:1;
@@ -2918,7 +2919,13 @@ static bool draw_native_atlas(GLenum,GLsizei,GLenum,const void*);
 static bool native_atlas_possible();
 static bool direct_world_frame();
 static void direct_world_draw(GLenum,GLsizei,GLenum,const void*);
+#ifdef GEO_NATIVE_CAPTURE
+#include "world_people_draw.h"
+#endif
 static void APIENTRY draw_hook(GLenum mode,GLsizei count,GLenum type,const void*indices){
+#ifdef GEO_NATIVE_CAPTURE
+    world_people::Draw town_body(mode,count,type,indices);
+#endif
     // A page the game samples itself, with no filter pass in between (the globe of the world map): its sharp copy for this draw.
     // Not for the full-screen map of the world map while the mod's own painting of it is on: that draw samples
     // the same page as the globe, and the painting is put in the place of the game's page, told by its size.
@@ -3749,6 +3756,9 @@ static int game_mode(){
     return value;
 }
 #ifdef GEO_NATIVE_CAPTURE
+#include "small_png.h"
+#include "world_people_model.h"
+#include "world_people.h"
 #include "engine_rate.h"
 // What a spell's own code draws (flames, sparks, rings of light) is laid out once per tick of the
 // battle, already in screen positions. The frames in between show each of those pieces part of the
@@ -5096,6 +5106,10 @@ static DWORD WINAPI initialize(void* module){
         log(native_pose::install_world()?"world wide clipping enabled\n":"world wide clipping unavailable\n");
         if(!native_pose::world_projection::install((BYTE*)engine+engine_layout->terrain_target))
             log("world map: close terrain corners left as the game has them\n");
+        const bool japanese=engine_layout!=&engine_layouts[0];
+        log(native_pose::world_models::install((BYTE*)engine+at(0x8dd9a3,0x917ca1),
+            japanese?native_pose::world_models::tests_japanese:native_pose::world_models::tests)?
+            "world map models reach the sides of the picture\n":"world map models keep the sides of a 4:3 picture\n");
     }
 #endif
     try{

@@ -92,6 +92,15 @@ int main(){
     assert(display_settings.world_camera_stick&&!display_settings.smooth_field_animations&&read_int(L"Display",L"WorldCameraStick")==1);
     read();assert(display_settings.world_camera_stick);
     tap(XINPUT_GAMEPAD_A);read();assert(!display_settings.world_camera_stick&&read_int(L"Display",L"WorldCameraStick")==0);
+    // The people of the world map: a choice of the player, off until asked for, in both editions.
+    key(VK_DOWN);assert(selected()==WorldModels&&!display_settings.world_town_models&&read_int(L"Display",L"WorldTownModels")==-1);
+    display_settings.engine_ready=false;key(VK_RIGHT);assert(!display_settings.world_town_models);
+    display_settings.engine_ready=true;key(VK_RIGHT);assert(display_settings.world_town_models&&read_int(L"Display",L"WorldTownModels")==1);
+    read();assert(display_settings.world_town_models);tap(XINPUT_GAMEPAD_A);read();assert(!display_settings.world_town_models&&read_int(L"Display",L"WorldTownModels")==0);
+    // The texts of the menu are looked up by halves: out of order, a row stays in English.
+    {static constexpr const wchar_t* texts[][6]={
+#include "../src/menu_strings.inc"
+    };for(size_t i=1;i<std::size(texts);++i)assert(wcscmp(texts[i-1][0],texts[i][0])<0);}
     display_settings.engine_ready=ready;
     key(VK_DOWN);assert(selected()==ReportBug);
     static int reports=0;
