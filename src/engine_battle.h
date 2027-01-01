@@ -174,36 +174,7 @@ static Mat mix(const Mat& a,const Mat& b,float t,float* moved){
     } else for(int i=0;i<9;++i)o.r[i]=a.r[i]+(b.r[i]-a.r[i])*t;
     return o;
 }
-// ---- the engine's draw list: an ordering table whose entries point at pool
-// nodes; each node names a primitive and continues through the primitive's
-// tag (low 24 bits) and its own byte at +0x16 (high 8 bits) ----
-static unsigned unlink(uint32_t list,const std::vector<std::pair<uint32_t,uint32_t>>& ranges){
-    uint32_t at=list,previous=0;bool previous_node=false;unsigned removed=0;
-    for(unsigned n=0;n<0x20000&&at;++n){
-        if(at>=pool_base&&at<pool_base+pool_size){
-            const uint32_t prim=rd32(at);uint32_t tag=0;BYTE high=0;
-            if(!prim||!native_pose::fetch(prim,&tag,4)||!native_pose::fetch(at+0x16,&high,1))break;
-            const bool last=(tag&0xffffff)==0xffffff;
-            const uint32_t next=(uint32_t(high)<<24)|(tag&0xffffff);
-            bool drop=false;for(const auto& r:ranges)drop|=prim>=r.first&&prim<r.second;
-            if(drop&&previous){
-                if(previous_node){
-                    const uint32_t owner=rd32(previous);
-                    wr32(owner,(rd32(owner)&0xff000000u)|(tag&0xffffff));store(previous+0x16,&high,1);
-                } else wr32(previous,next);
-                ++removed;
-            } else {previous=at;previous_node=true;}
-            if(last)break;
-            at=next;
-        } else {
-            uint32_t next=0;if(!native_pose::fetch(at,&next,4))break;
-            previous=at;previous_node=false;
-            if((next&0xffffff)==0xffffff)break;
-            at=next;
-        }
-    }
-    return removed;
-}
+#include "battle_nodes.h"
 static void call_guest(void* cpu,uint32_t rva,uint32_t stack,const uint32_t* arguments,unsigned count){
     const uint32_t sp=stack-4*(count+1);
     for(unsigned i=0;i<count;++i)wr32(sp+4+4*i,arguments[i]);
@@ -369,14 +340,21 @@ static uint32_t highest(uint32_t list,uint32_t from,uint32_t limit){
     }
     return top;
 }
-static void render(void* cpu,uint32_t stack,uint32_t list,Generation& g,const Generation* p,float t,uint32_t pool_top,uint32_t& scratch_end){
+static void render(void* cpu,uint32_t stack,uint32_t list,Generation& g,const Generation* p,float t,uint32_t& pool_top,uint32_t& scratch_end){
     const double began=now();
     const uint32_t frame=rd32(frame_at),prim=rd32(prim_at),limit=rd32(prim_limit_at);
     static std::vector<std::pair<uint32_t,uint32_t>> ranges;ranges=g.stage;
     for(const Shot& s:g.shots)ranges.push_back({s.prim_begin,s.prim_end});
     for(const Extra& e:g.extras)ranges.push_back({e.prim_begin,e.prim_end});
     if(scratch_end>g.prim_end)ranges.push_back({g.prim_end,scratch_end});
-    stat_removed+=unlink(list,ranges);
+    const unsigned removed=unlink(list,ranges);stat_removed+=removed;
+    // The tick's first redraw: what it takes out is about what it will put back.
+    if(!scratch_end&&(pool_top-pool_base)/node_size+removed+removed/8+256>pool_nodes){
+        if(const uint32_t top=compact(list)){
+            pool_top=top;
+            static bool told=false;if(!told){told=true;log("engine battle: a scene of many pieces, the engine's room for them is reused\n");}
+        }
+    }
     wr32(pool_at,pool_top);
     wr32(frame_at,g.frame);wr32(prim_at,g.prim_end);wr32(prim_limit_at,g.prim_limit);
     redrawing=true;
@@ -518,7 +496,7 @@ static void (__cdecl *draw_original)(void*);
 static bool qa_ignore_stack(){static const bool on=GetFileAttributesA("FF8_geometry_writecopy_test.enabled")!=INVALID_FILE_ATTRIBUTES;return on;}
 #endif
 static void __cdecl draw(void* cpu){
-    if(battle_stage<2){draw_original(cpu);return;}
+    if(battle_stage<2){keep_drawable();draw_original(cpu);return;}
     const uint32_t entry=reg(cpu,0x2c),list=rd32(entry+4);
     // The engine is called below with arguments left on its stack. If they cannot be written there,
     // the tick is drawn once, as the game does.
@@ -559,7 +537,7 @@ static void __cdecl draw(void* cpu){
         }
         for(const Extra& e:g->extras)keep(e.skeleton,e.bones.size());
     }
-    const uint32_t pool_top=rd32(pool_at);uint32_t scratch_end=0;
+    uint32_t pool_top=rd32(pool_at),scratch_end=0;
     if(g){
         // Whatever the engine added to this frame after its 3D pass must not
         // be written over by the redraw. The largest primitive is 0x34 bytes.
@@ -588,7 +566,7 @@ static void __cdecl draw(void* cpu){
         phase=k;first=k==stride;
         const double walked=now();cost.list+=walked-rendered;
         draw_begin=building.ops.size();
-        
+        keep_drawable();
         draw_original(cpu);++stat_frames;
 
         draw_end=building.ops.size();
