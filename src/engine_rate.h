@@ -371,6 +371,7 @@ static int world_stage_now();
 static void __cdecl world_pose(void* cpu){
     static PosePatches patches;
     if(patches.count){world_pose_original(cpu);return;}
+    world_people::step();
     if(world_stage_now()>=2&&!(world_test&16))blend_keyframes(world_models,patches);
     world_pose_original(cpu);
     patches.restore();

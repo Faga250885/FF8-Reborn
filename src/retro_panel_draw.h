@@ -7,7 +7,7 @@ static std::array<int,59> last_state{};
 static unsigned last_update_revision=0;
 static bool painted=false;
 constexpr int display_width=256,filter_width=256,side_width=126;
-constexpr int main_y=26,first_y=32,filter_row=17,display_row=16;
+constexpr int main_y=26,first_y=32,filter_row=17,display_row=15;
 constexpr int left=24,output_height=15,footer_height=40;
 constexpr int section_height=22,keys_height=112,menu_gap=4;
 static constexpr const wchar_t* section_names[]={L"Display",L"Screen filter",L"Menu settings",L"Cheats"};
@@ -275,6 +275,10 @@ static void draw_display(Canvas& c,int selected,retro_panel::UpdateState update,
     row_label(c,WorldCamera,selected,rows.y(WorldCamera),display_row,menu_locale::text(L"World map camera"),
               supported?menu_locale::text(display_settings.world_camera_stick?L"Right stick":L"Original"):L"—",display_width-9,
               supported?ink:muted,supported?ink:muted);
+    const bool bodies=world_models_available();
+    row_label(c,WorldModels,selected,rows.y(WorldModels),display_row,menu_locale::text(L"World map characters"),
+              bodies?menu_locale::text(display_settings.world_town_models?L"Detailed":L"Original"):L"—",display_width-9,
+              bodies?ink:muted,bodies?ink:muted);
     draw_update(c,selected,update,meter,available,rows);
 }
 static void draw_filter(Canvas& c,const RetroSettings& s,int selected,int w,int h,int footer){
@@ -398,6 +402,8 @@ static std::wstring help(int selected,const RetroSettings& s,retro_panel::Update
         L"Smooth movement and analog steering at 60 FPS and normal speed.":L"Unavailable in this version of the game.");
     if(selected==WorldCamera)return menu_locale::text(field_animations_available()?
         L"On foot: right stick moves it, L2 and R2 zoom.":L"Unavailable in this version of the game.");
+    if(selected==WorldModels)return menu_locale::text(world_models_available()?
+        L"Squall, Zell and Selphie look as they do in towns.":L"Unavailable in this version of the game.");
     if(selected==Draw100||selected==GfAp)return menu_locale::text(!cheat_available(selected)?L"Unavailable in this version of the game.":
         selected==Draw100?L"A successful Draw stocks that spell up to 100.":L"GFs earn 2 or 4 times the AP after each battle.");
     if(selected==ModUpdate){
@@ -574,8 +580,8 @@ static bool draw(const RetroSettings& settings,int selected,GLuint target,int w,
                                     settings.motion_blur,w,h,settings.auto_lines,int(page),settings.tv_enabled,display_settings.menu_scale,retro_panel::confirm_close,int(retro_panel::close_choice),retro_panel::choosing_section,
                                     int(display_settings.menu_shortcut),int(display_settings.previous_filter_shortcut),int(display_settings.next_filter_shortcut),retro_panel::recording_shortcut,retro_panel::shortcut_target,int(retro_panel::shortcut_candidate),retro_panel::shortcut_progress,retro_panel::shortcut_too_many,retro_panel::shortcut_conflict,retro_panel::update_choice_open,retro_panel::close_update_now,retro_panel::update_close_failed,display_settings.fps_setting+100*int(display_settings.wide_battle_menus)+200*int(display_settings.wide_menus),
                                     retro_panel::field_animations_available()+2*retro_panel::cheat_ready[0]+4*retro_panel::cheat_ready[1],
-                                    int(display_settings.smooth_field_animations)+2*display_settings.draw_100+4*display_settings.ap_multiplier+32*display_settings.world_camera_stick+
-                                    100*(display_settings.zone_fps[0]+1)+10000*(display_settings.zone_fps[1]+1)+1000000*(display_settings.zone_fps[2]+1)};
+                                    int(display_settings.smooth_field_animations)+2*display_settings.draw_100+4*display_settings.ap_multiplier+32*display_settings.world_camera_stick+64*display_settings.world_town_models+
+                                    1000*(display_settings.zone_fps[0]+1)+100000*(display_settings.zone_fps[1]+1)+10000000*(display_settings.zone_fps[2]+1)};
     UpdateMeter meter=last_meter;
     unsigned update_revision=0;
 #ifdef GEO_NATIVE_CAPTURE
